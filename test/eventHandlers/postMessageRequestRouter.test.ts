@@ -15,6 +15,7 @@ import { getManifest, getPlatformList } from '../../src/service/manifestService.
 import { getPlatformInfo } from '../../src/service/platformService.ts';
 import { responseMessage, showNotification } from '../../src/lib/util.ts';
 import { loadModule } from '../helpers/loadModule';
+import { readStorage, seedStorage } from '../setup/storageHelpers';
 
 vi.mock('../../src/core/auth.ts', () => ({
   default: {
@@ -276,17 +277,22 @@ describe('rc-post-message-request router', () => {
     }
   });
 
-  it('keeps the CRM selection routes working when no CRM is selected', async () => {
+  it('keeps the Settings CRM selection flow working after the user chose no CRM', async () => {
+    seedStorage({ noCrmChosen: true });
     vi.mocked(getPlatformInfo).mockResolvedValue(undefined);
+    vi.mocked(authCore.syncCrmAuthedFromStorage).mockResolvedValue(false);
     const router = await loadPostMessageRouter();
 
     await router.onEvent({ data: { path: '/platform-selection', requestId: 'sel-1' } });
     await router.onEvent({ data: { path: '/custom-button-click', requestId: 'sel-2' } });
     await router.onEvent({ data: { path: '/customizedPage/inputChanged', requestId: 'sel-3' } });
 
-    expect(authCore.checkAndOpenPlatformSelectionPage).toHaveBeenCalledTimes(1);
+    expect(authCore.checkAndOpenPlatformSelectionPage).toHaveBeenCalledExactlyOnceWith({
+      platformList: [{ id: 'salesforce' }],
+    });
     expect(customButtonClickHandler.onEvent).toHaveBeenCalledTimes(1);
     expect(customizedPageInputChangedHandler.onEvent).toHaveBeenCalledTimes(1);
+    expect(readStorage().noCrmChosen).toBe(true);
   });
 
   it('routes all post-message child paths with shared request context', async () => {
