@@ -8,6 +8,7 @@ import appointmentsPage from '../../src/components/appointmentsPage/appointments
 import releaseNotesPage from '../../src/components/releaseNotesPage.ts';
 import pluginService from '../../src/service/pluginService.ts';
 import logService from '../../src/service/logService.ts';
+import embeddableServices from '../../src/service/embeddableServices.ts';
 import { getManifest, getPlatformList } from '../../src/service/manifestService.ts';
 import { getPlatformInfo } from '../../src/service/platformService.ts';
 import { getRcInfo, setRcAdditionalSubmission, showNotification } from '../../src/lib/util.ts';
@@ -52,6 +53,10 @@ vi.mock('../../src/service/platformService.ts', () => ({
 vi.mock('../../src/service/manifestService.ts', () => ({
   getManifest: vi.fn(),
   getPlatformList: vi.fn(),
+}));
+
+vi.mock('../../src/service/embeddableServices.ts', () => ({
+  default: { preconfigureServiceManifest: vi.fn() },
 }));
 
 vi.mock('../../src/core/auth.ts', () => ({
@@ -435,7 +440,7 @@ describe('rc-login-status-notify event handler', () => {
     expect(authCore.setAuth).toHaveBeenCalledWith(false);
   });
 
-  it('skips platform selection on login when the user chose not to connect a CRM', async () => {
+  it('registers the Settings entry without opening platform selection after the user chose no CRM', async () => {
     seedStorage({ noCrmChosen: true });
     vi.mocked(getPlatformInfo).mockResolvedValueOnce(undefined);
     vi.mocked(getManifest).mockResolvedValueOnce({
@@ -452,6 +457,8 @@ describe('rc-login-status-notify event handler', () => {
       },
     });
 
+    expect(embeddableServices.preconfigureServiceManifest).toHaveBeenCalledOnce();
+    expect(getPlatformList).not.toHaveBeenCalled();
     expect(authCore.checkAndOpenPlatformSelectionPage).not.toHaveBeenCalled();
     expect(readStorage().noCrmChosen).toBe(true);
   });

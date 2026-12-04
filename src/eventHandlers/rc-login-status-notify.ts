@@ -13,6 +13,7 @@ import { bullhornHeartbeat } from '../misc/bullhorn';
 import { reset, identify, group, trackRcLogin, trackRcLogout } from '../lib/analytics';
 import releaseNotesPage from '../components/releaseNotesPage';
 import adminCore from '../core/admin';
+import embeddableServices from '../service/embeddableServices';
 import logService from '../service/logService';
 import { resolveAnalyticsRcUserInfo } from '../service/analyticsRcUserInfo';
 import pluginService from '../service/pluginService';
@@ -132,11 +133,15 @@ export async function onEvent({ data }: EventOptions): Promise<void> {
   let crmAuthed = !!rcUnifiedCrmExtJwt;
   // 2. If logged in
   if (data.loggedIn) {
-    // 2.1. If no platform info, show platform selection page
-    // Skipped when the user chose "Do not connect a CRM"; the Select CRM button in settings still opens it.
-    if (!platformInfo && !(await getNoCrmChosen())) {
-      const platformList = await getPlatformList();
-      await authCore.checkAndOpenPlatformSelectionPage({ platformList });
+    // 2.1. Keep Select CRM available in Settings even when automatic selection is skipped.
+    if (!platformInfo) {
+      if (await getNoCrmChosen()) {
+        await embeddableServices.preconfigureServiceManifest();
+      }
+      else {
+        const platformList = await getPlatformList();
+        await authCore.checkAndOpenPlatformSelectionPage({ platformList });
+      }
     }
     document.getElementById('rc-widget')!.style.zIndex = '0';
     await chrome.storage.local.set({ crmAuthed });
