@@ -70,6 +70,7 @@ describe('apiErrorHandler', () => {
 
     expect(authCore.clearLocalCrmAuthState).toHaveBeenCalledTimes(1);
     expect(trackCrmAuthFail).toHaveBeenCalledTimes(1);
+    expect(trackCrmAuthFail).toHaveBeenCalledWith({ reason: 'api_auth_required' });
     expect(callback).toHaveBeenCalledTimes(1);
     expect(showNotification).toHaveBeenCalledWith({
       level: 'warning',

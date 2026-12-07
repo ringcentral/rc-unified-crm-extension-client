@@ -402,13 +402,15 @@ async function trackCRMSetupError() {
     })
 }
 
-function trackCrmAuthFail() {
+// reason: what detected the failure, e.g. heartbeat_invalid, heartbeat_unauthorized or api_auth_required.
+function trackCrmAuthFail({ reason }: AnalyticsPayload = {}) {
     track('CRM Auth failed', {
         appName,
         via: eventAddedVia,
         version,
         author,
-        crmPlatform: platformName
+        crmPlatform: platformName,
+        reason
     });
 }
 

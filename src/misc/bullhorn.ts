@@ -8,139 +8,115 @@ import userCore from '../core/user';
 
 type UnknownRecord = Record<string, any>;
 
-async function bullhornHeartbeat({ platform }: UnknownRecord): Promise<void> {
-    console.log('checking bullhorn heartbeat...')
-    const manifest = await getManifest() as UnknownRecord;
-    const { rcUnifiedCrmExtJwt: token } = await chrome.storage.local.get('rcUnifiedCrmExtJwt');
+// Opening the Bullhorn sign-in window again within this window is skipped, so a session that keeps
+// failing validation does not pop a window every heartbeat.
+export const BULLHORN_AUTO_RECONNECT_COOLDOWN_MS = 60 * 60 * 1000;
+const LAST_AUTO_RECONNECT_KEY = 'bullhornLastAutoReconnectAt';
+
+// The server answers 400 when the JWT is missing or no longer valid (for example expired) and 401
+// when it rejects the session. Any other failure (network, timeout, 5xx) says nothing about the
+// CRM connection, so the user stays connected and the next heartbeat tries again.
+function isHeartbeatAuthError(error: UnknownRecord): boolean {
+    const status = error?.response?.status;
+    return status === 400 || status === 401;
+}
+
+async function disconnectAfterFailedHeartbeat({ platform, reason }: UnknownRecord): Promise<void> {
+    await chrome.storage.local.remove('rcUnifiedCrmExtJwt');
+    await chrome.storage.local.remove('crmAuthed');
+
+    // Clear call back page after CRM disconnect
     try {
-        const response = await axios.get(`${manifest.serverUrl}/authValidation`);
-        if (response.data.successful) {
-            console.log('bullhorn heartbeat successful');
-        }
-        else {
-            await chrome.storage.local.remove('rcUnifiedCrmExtJwt');
-            await chrome.storage.local.remove('crmAuthed');
-
-            // Clear call back page after CRM disconnect
-            try {
-                const { userSettings } = await chrome.storage.local.get({ userSettings: {} });
-                if (userCore.getShowCalldownTabSetting(userSettings).value) {
-                    const emptyCalldownPage = calldownPage.getCalldownPageRender();
-                    emptyCalldownPage.hidden = true; // Hide the tab when CRM is disconnected
-                    emptyCalldownPage.unreadCount = 0;
-                    (document.querySelector("#rc-widget-adapter-frame") as any).contentWindow.postMessage({
-                        type: 'rc-adapter-register-customized-page',
-                        page: emptyCalldownPage
-                    }, '*');
-                }
-            } catch (e) { /* ignore */ }
-
-            const serviceManifest = await (embeddableServices as any).getServiceManifest();
+        const { userSettings } = await chrome.storage.local.get({ userSettings: {} });
+        if (userCore.getShowCalldownTabSetting(userSettings).value) {
+            const emptyCalldownPage = calldownPage.getCalldownPageRender();
+            emptyCalldownPage.hidden = true; // Hide the tab when CRM is disconnected
+            emptyCalldownPage.unreadCount = 0;
             (document.querySelector("#rc-widget-adapter-frame") as any).contentWindow.postMessage({
-                type: 'rc-adapter-register-third-party-service',
-                service: serviceManifest
+                type: 'rc-adapter-register-customized-page',
+                page: emptyCalldownPage
             }, '*');
-            showNotification({
-                level: 'warning',
-                message: 'Bullhorn token expired. Auto-reconnecting to Bullhorn...',
-                ttl: 3000
-            });
-            showNotification({
-                level: 'warning',
-                message: 'If auto connect failed, please reconnect manually.',
-                details: [{
-                    title: 'Steps to reconnect',
-                    items: [
-                        {
-                            id: '1',
-                            type: 'text',
-                            text: '1. In user settings, click Logout.'
-                        },
-                        {
-                            id: '2',
-                            type: 'text',
-                            text: '2. Refresh Bullhorn page.'
-                        },
-                        {
-                            id: '3',
-                            type: 'text',
-                            text: '3. Reload the extension and Connect to Bullhorn again.'
-                        }
-                    ]
-                }],
-                ttl: 10000
-            });
-            trackCrmAuthFail();
-            await tryConnectToBullhorn({ platform });
         }
-    }
-    catch (e) {
-        await chrome.storage.local.remove('rcUnifiedCrmExtJwt');
-        await chrome.storage.local.remove('crmAuthed');
+    } catch (e) { /* ignore */ }
 
-        // Clear call back page after CRM disconnect
-        try {
-            const { userSettings } = await chrome.storage.local.get({ userSettings: {} });
-            if (userCore.getShowCalldownTabSetting(userSettings).value) {
-                const emptyCalldownPage = calldownPage.getCalldownPageRender();
-                emptyCalldownPage.hidden = true; // Hide the tab when CRM is disconnected
-                emptyCalldownPage.unreadCount = 0;
-                (document.querySelector("#rc-widget-adapter-frame") as any).contentWindow.postMessage({
-                    type: 'rc-adapter-register-customized-page',
-                    page: emptyCalldownPage
-                }, '*');
-            }
-        } catch (e2) { /* ignore */ }
+    const serviceManifest = await (embeddableServices as any).getServiceManifest();
+    (document.querySelector("#rc-widget-adapter-frame") as any).contentWindow.postMessage({
+        type: 'rc-adapter-register-third-party-service',
+        service: serviceManifest
+    }, '*');
+    trackCrmAuthFail({ reason });
 
-        const serviceManifest = await (embeddableServices as any).getServiceManifest();
-        (document.querySelector("#rc-widget-adapter-frame") as any).contentWindow.postMessage({
-            type: 'rc-adapter-register-third-party-service',
-            service: serviceManifest
-        }, '*');
+    const now = Date.now();
+    const { [LAST_AUTO_RECONNECT_KEY]: lastAutoReconnectAt } = await chrome.storage.local.get({ [LAST_AUTO_RECONNECT_KEY]: 0 }) as UnknownRecord;
+    if (now - Number(lastAutoReconnectAt || 0) < BULLHORN_AUTO_RECONNECT_COOLDOWN_MS) {
         showNotification({
             level: 'warning',
-            message: 'Bullhorn token expired. Auto-reconnecting to Bullhorn...',
-            details: [{
-                title: 'Steps to reconnect',
-            }],
-            ttl: 3000
-        });
-        showNotification({
-            level: 'warning',
-            message: 'If auto connect failed, please reconnect manually.',
-            details: [{
-                title: 'Steps to reconnect',
-                items: [
-                    {
-                        id: '1',
-                        type: 'text',
-                        text: '1. In user settings, click Logout.'
-                    },
-                    {
-                        id: '2',
-                        type: 'text',
-                        text: '2. Refresh Bullhorn page.'
-                    },
-                    {
-                        id: '3',
-                        type: 'text',
-                        text: '3. Reload the extension and Connect to Bullhorn again.'
-                    }
-                ]
-            }],
+            message: 'Bullhorn is disconnected. Please connect to Bullhorn again.',
             ttl: 10000
         });
-        trackCrmAuthFail();
-        showNotification({
-            level: 'warning',
-            message: 'Auto-reconnecting to Bullhorn...',
-            details: [{
-                title: 'Steps to reconnect',
-            }],
-            ttl: 3000
-        });
-        await tryConnectToBullhorn({ platform });
+        return;
     }
+    await chrome.storage.local.set({ [LAST_AUTO_RECONNECT_KEY]: now });
+    showNotification({
+        level: 'warning',
+        message: 'Bullhorn token expired. Auto-reconnecting to Bullhorn...',
+        ttl: 3000
+    });
+    showNotification({
+        level: 'warning',
+        message: 'If auto connect failed, please reconnect manually.',
+        details: [{
+            title: 'Steps to reconnect',
+            items: [
+                {
+                    id: '1',
+                    type: 'text',
+                    text: '1. In user settings, click Logout.'
+                },
+                {
+                    id: '2',
+                    type: 'text',
+                    text: '2. Refresh Bullhorn page.'
+                },
+                {
+                    id: '3',
+                    type: 'text',
+                    text: '3. Reload the extension and Connect to Bullhorn again.'
+                }
+            ]
+        }],
+        ttl: 10000
+    });
+    await tryConnectToBullhorn({ platform });
+}
+
+// Runs every 30 minutes while the extension is open. A failed check disconnects Bullhorn, so later
+// checks find no JWT and stop there instead of failing, tracking and reopening sign-in every time.
+async function bullhornHeartbeat({ platform }: UnknownRecord): Promise<void> {
+    const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get({ rcUnifiedCrmExtJwt: null }) as UnknownRecord;
+    if (!rcUnifiedCrmExtJwt) {
+        console.log('skipping bullhorn heartbeat: Bullhorn is not connected');
+        return;
+    }
+    console.log('checking bullhorn heartbeat...')
+    const manifest = await getManifest() as UnknownRecord;
+    let response: UnknownRecord;
+    try {
+        response = await axios.get(`${manifest.serverUrl}/authValidation`);
+    }
+    catch (e) {
+        if (!isHeartbeatAuthError(e as UnknownRecord)) {
+            console.warn('bullhorn heartbeat could not reach the server, keeping the connection', (e as UnknownRecord)?.message);
+            return;
+        }
+        await disconnectAfterFailedHeartbeat({ platform, reason: 'heartbeat_unauthorized' });
+        return;
+    }
+    if (response.data?.successful) {
+        console.log('bullhorn heartbeat successful');
+        return;
+    }
+    await disconnectAfterFailedHeartbeat({ platform, reason: 'heartbeat_invalid' });
 }
 
 async function tryConnectToBullhorn({ platform }: UnknownRecord): Promise<void> {
