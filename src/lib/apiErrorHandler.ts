@@ -89,7 +89,7 @@ export async function handleCrmAuthRequiredResponse({ showUserNotification = tru
     return false;
   }
   lastCrmAuthCacheClearTime = now;
-  trackCrmAuthFail();
+  trackCrmAuthFail({ reason: 'api_auth_required' });
   if (onCrmAuthCacheCleared) {
     await onCrmAuthCacheCleared();
   }

@@ -190,18 +190,120 @@ describe('bullhorn helpers', () => {
     expect(util.showNotification).toHaveBeenCalledWith(expect.objectContaining({
       message: 'If auto connect failed, please reconnect manually.',
     }));
-    expect(analytics.trackCrmAuthFail).toHaveBeenCalled();
+    expect(analytics.trackCrmAuthFail).toHaveBeenCalledWith({ reason: 'heartbeat_invalid' });
     expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: 'openThirdPartyAuthWindow',
       oAuthUri: expect.stringContaining('https://auth.bullhorn.example/authorize?'),
     }));
   });
 
-  it('uses the exception recovery path when heartbeat request fails', async () => {
+  it('keeps the connection when the heartbeat cannot reach the server', async () => {
+    seedStorage({
+      rcUnifiedCrmExtJwt: 'jwt-1',
+      crmAuthed: true,
+    });
+    const { bullhorn, util, analytics } = await loadBullhorn();
+    vi.mocked(axios.get).mockRejectedValueOnce(new Error('network'));
+
+    await bullhorn.bullhornHeartbeat({ platform });
+
+    expect(readStorage()).toMatchObject({
+      rcUnifiedCrmExtJwt: 'jwt-1',
+      crmAuthed: true,
+    });
+    expect(util.showNotification).not.toHaveBeenCalled();
+    expect(analytics.trackCrmAuthFail).not.toHaveBeenCalled();
+    expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('keeps the connection when the server answers the heartbeat with a 5xx', async () => {
+    seedStorage({
+      rcUnifiedCrmExtJwt: 'jwt-1',
+      crmAuthed: true,
+    });
+    const { bullhorn, analytics } = await loadBullhorn();
+    vi.mocked(axios.get).mockRejectedValueOnce({ response: { status: 503 } });
+
+    await bullhorn.bullhornHeartbeat({ platform });
+
+    expect(readStorage().rcUnifiedCrmExtJwt).toBe('jwt-1');
+    expect(analytics.trackCrmAuthFail).not.toHaveBeenCalled();
+    expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('disconnects and reconnects when the server rejects the heartbeat JWT', async () => {
+    seedStorage({
+      rcUnifiedCrmExtJwt: 'expired-jwt',
+      crmAuthed: true,
+      userSettings: {},
+      crm_extension_bullhorn_user_urls: {
+        oauthUrl: 'https://auth.bullhorn.example',
+      },
+    });
+    const { bullhorn, analytics } = await loadBullhorn({
+      userCore: {
+        getShowCalldownTabSetting: vi.fn(() => ({ value: false })),
+      },
+    });
+    vi.mocked(axios.get).mockRejectedValueOnce({ response: { status: 400 } });
+
+    await bullhorn.bullhornHeartbeat({ platform });
+
+    expect(readStorage().rcUnifiedCrmExtJwt).toBeUndefined();
+    expect(analytics.trackCrmAuthFail).toHaveBeenCalledWith({ reason: 'heartbeat_unauthorized' });
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'openThirdPartyAuthWindow',
+    }));
+  });
+
+  it('skips the heartbeat entirely while Bullhorn is not connected', async () => {
+    seedStorage({
+      crm_extension_bullhorn_user_urls: {
+        oauthUrl: 'https://auth.bullhorn.example',
+      },
+    });
+    const { bullhorn, util, analytics, manifestService } = await loadBullhorn();
+
+    await bullhorn.bullhornHeartbeat({ platform });
+
+    expect(axios.get).not.toHaveBeenCalled();
+    expect(manifestService.getManifest).not.toHaveBeenCalled();
+    expect(util.showNotification).not.toHaveBeenCalled();
+    expect(analytics.trackCrmAuthFail).not.toHaveBeenCalled();
+    expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('stops failing after the first failed heartbeat when the user does not reconnect', async () => {
     seedStorage({
       rcUnifiedCrmExtJwt: 'jwt-1',
       crmAuthed: true,
       userSettings: {},
+      crm_extension_bullhorn_user_urls: {
+        oauthUrl: 'https://auth.bullhorn.example',
+      },
+    });
+    const { bullhorn, analytics } = await loadBullhorn({
+      userCore: {
+        getShowCalldownTabSetting: vi.fn(() => ({ value: false })),
+      },
+    });
+    vi.mocked(axios.get).mockResolvedValue({ data: { successful: false } });
+
+    await bullhorn.bullhornHeartbeat({ platform });
+    await bullhorn.bullhornHeartbeat({ platform });
+    await bullhorn.bullhornHeartbeat({ platform });
+
+    expect(axios.get).toHaveBeenCalledTimes(1);
+    expect(analytics.trackCrmAuthFail).toHaveBeenCalledTimes(1);
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reopen Bullhorn sign-in within the cooldown after a reconnect that fails again', async () => {
+    seedStorage({
+      rcUnifiedCrmExtJwt: 'jwt-2',
+      crmAuthed: true,
+      userSettings: {},
+      bullhornLastAutoReconnectAt: Date.now() - 60 * 1000,
       crm_extension_bullhorn_user_urls: {
         oauthUrl: 'https://auth.bullhorn.example',
       },
@@ -211,17 +313,15 @@ describe('bullhorn helpers', () => {
         getShowCalldownTabSetting: vi.fn(() => ({ value: false })),
       },
     });
-    vi.mocked(axios.get).mockRejectedValueOnce(new Error('network'));
+    vi.mocked(axios.get).mockResolvedValueOnce({ data: { successful: false } });
 
     await bullhorn.bullhornHeartbeat({ platform });
 
     expect(readStorage().rcUnifiedCrmExtJwt).toBeUndefined();
+    expect(analytics.trackCrmAuthFail).toHaveBeenCalledWith({ reason: 'heartbeat_invalid' });
+    expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
     expect(util.showNotification).toHaveBeenCalledWith(expect.objectContaining({
-      message: 'Auto-reconnecting to Bullhorn...',
-    }));
-    expect(analytics.trackCrmAuthFail).toHaveBeenCalled();
-    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: 'openThirdPartyAuthWindow',
+      message: 'Bullhorn is disconnected. Please connect to Bullhorn again.',
     }));
   });
 });
