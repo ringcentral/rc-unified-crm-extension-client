@@ -8,6 +8,12 @@ import { isSafeHttpUrl, renderUrlTemplate } from '../lib/urlTemplate';
 import { getPageAccountDataFields, getPlatformAccountDataKeys } from '../lib/accountData';
 import adminCore from './admin';
 
+// Bullhorn rewrote OpenWindow.cfm after the Oct 2026 security incident.
+// New format is cluster-independent: https://app.bullhornstaffing.com/openwindow?entity=...&id=...
+function getBullhornOpenWindowUrl({ entity, id }: { entity: unknown; id: unknown }) {
+  return `https://app.bullhornstaffing.com/openwindow?entity=${encodeURIComponent(String(entity))}&id=${encodeURIComponent(String(id))}&view=Overview`;
+}
+
 type UnknownRecord = Record<string, any>;
 
 let lastOpenedContactPageUrl: unknown = null;
@@ -340,12 +346,9 @@ export async function openContactPage({
     showNotification({ level: 'success', message: t('notifications.success.openingContactPage'), ttl: 5000 });
     // Unique: Bullhorn
     if (platformName === 'bullhorn') {
-      const { crm_extension_bullhorn_user_urls } = await chrome.storage.local.get({ crm_extension_bullhorn_user_urls: null }) as UnknownRecord;
-      if (crm_extension_bullhorn_user_urls?.atsUrl) {
-        const newTab = window.open(`${crm_extension_bullhorn_user_urls.atsUrl}/BullhornStaffing/OpenWindow.cfm?Entity=${contactTypeInUse}&id=${contactIdInUse}&view=Overview`, '_blank', 'popup')!;
-        newTab.blur();
-        window.focus();
-      }
+      const newTab = window.open(getBullhornOpenWindowUrl({ entity: contactTypeInUse, id: contactIdInUse }), '_blank', 'popup')!;
+      newTab.blur();
+      window.focus();
       return;
     }
     else {
@@ -388,13 +391,10 @@ export async function openContactPage({
           // proceed and open all matches
           // Unique: Bullhorn
           if (platformName === 'bullhorn') {
-            const { crm_extension_bullhorn_user_urls } = await chrome.storage.local.get({ crm_extension_bullhorn_user_urls: null }) as UnknownRecord;
-            if (crm_extension_bullhorn_user_urls?.atsUrl) {
-              for (const c of existingContacts) {
-                const newTab = window.open(`${crm_extension_bullhorn_user_urls.atsUrl}/BullhornStaffing/OpenWindow.cfm?Entity=${c.type}&id=${c.id}&view=Overview`, '_blank', 'popup')!;
-                newTab.blur();
-                window.focus();
-              }
+            for (const c of existingContacts) {
+              const newTab = window.open(getBullhornOpenWindowUrl({ entity: c.type, id: c.id }), '_blank', 'popup')!;
+              newTab.blur();
+              window.focus();
             }
           }
           else {
@@ -429,13 +429,10 @@ export async function openContactPage({
     //This is the case where there is only one contact and it is not a new contact
     if (existingContacts.length == 1) {
       if (platformName === 'bullhorn') {
-        const { crm_extension_bullhorn_user_urls } = await chrome.storage.local.get({ crm_extension_bullhorn_user_urls: null }) as UnknownRecord;
-        if (crm_extension_bullhorn_user_urls?.atsUrl) {
-          for (const c of existingContacts) {
-            const newTab = window.open(`${crm_extension_bullhorn_user_urls.atsUrl}/BullhornStaffing/OpenWindow.cfm?Entity=${c.type}&id=${c.id}&view=Overview`, '_blank', 'popup')!;
-            newTab.blur();
-            window.focus();
-          }
+        for (const c of existingContacts) {
+          const newTab = window.open(getBullhornOpenWindowUrl({ entity: c.type, id: c.id }), '_blank', 'popup')!;
+          newTab.blur();
+          window.focus();
         }
       }
       else {
