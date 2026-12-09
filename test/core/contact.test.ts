@@ -485,7 +485,7 @@ describe('contact core', () => {
     expect(window.open).toHaveBeenCalledWith('https://crm.example/contact/contact-1/Lead');
   });
 
-  it('does not open direct Bullhorn contacts when ATS URL is unavailable', async () => {
+  it('opens direct Bullhorn contacts via the app.bullhornstaffing.com openwindow URL without a stored ATS URL', async () => {
     seedStorage({
       'platform-info': {
         hostname: 'bullhorn.example',
@@ -510,7 +510,11 @@ describe('contact core', () => {
       contactType: 'Candidate',
     });
 
-    expect(window.open).not.toHaveBeenCalled();
+    expect(window.open).toHaveBeenCalledWith(
+      'https://app.bullhornstaffing.com/openwindow?entity=Candidate&id=candidate-1&view=Overview',
+      '_blank',
+      'popup',
+    );
   });
 
   it('shows multi-contact prompt when multiple contacts are matched and prompt behavior is selected', async () => {
@@ -780,7 +784,7 @@ describe('contact core', () => {
       phoneNumber: '16505550200',
     });
     expect(window.open).toHaveBeenCalledWith(
-      'https://ats.example/BullhornStaffing/OpenWindow.cfm?Entity=Candidate&id=candidate-1&view=Overview',
+      'https://app.bullhornstaffing.com/openwindow?entity=Candidate&id=candidate-1&view=Overview',
       '_blank',
       'popup',
     );
