@@ -15,7 +15,7 @@ function getLogRecordSubmissionPageRender({ piiConsent }: UnknownRecord): Unknow
                 },
                 logRecordSubmitButton: {
                     type: 'string',
-                    title: 'Send error report'
+                    title: 'Generate error report'
                 }
             }
         },

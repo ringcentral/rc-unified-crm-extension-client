@@ -47,8 +47,15 @@ export async function stopRecordingLogs(): Promise<void> {
   axios.defaults.headers.common['is-debug'] = false;
 }
 
-export async function uploadLogs({ serverUrl }: { serverUrl: string }): Promise<boolean> {
+// Always downloads a local copy of the recorded logs. The server upload (presigned S3 URL) only happens
+// when `uploadToServer` is true; the result is true only when the upload itself succeeded.
+export async function uploadLogs({ serverUrl, uploadToServer = false }: { serverUrl: string; uploadToServer?: boolean }): Promise<boolean> {
   const logs = getLog();
+  if (!uploadToServer) {
+    downloadTextFile({ filename: 'error-log-report.json', text: JSON.stringify(logs, null, 2) });
+    clearLog();
+    return false;
+  }
   try {
     const presignedUrlResponse = await axios.get(`${serverUrl}/debug/report/url`);
     const presignedUrl = presignedUrlResponse.data.presignedUrl;
