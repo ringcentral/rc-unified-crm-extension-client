@@ -72,7 +72,7 @@ async function loadAction(modulePath, overrides: Record<string, any> = {}) {
   const logRecorder = {
     startRecordingLogs: vi.fn(async () => {}),
     stopRecordingLogs: vi.fn(async () => {}),
-    uploadLogs: vi.fn(async () => {}),
+    uploadLogs: vi.fn(async () => true),
     logAction: vi.fn(),
     logBasicInfo: vi.fn(),
     ...overrides.logRecorder,
@@ -351,20 +351,55 @@ describe('custom-button miscellaneous action handlers', () => {
     }));
   });
 
-  it('uploads recorded logs and notifies success', async () => {
+  it('uploads recorded logs and notifies success when the platform enables report upload', async () => {
+    seedStorage({
+      issueDescription: 'Broken flow',
+    });
+    const loaded = await loadAction('../../src/eventHandlers/rc-post-message-request/custom-button-click/errorLogging/logRecordSubmit.ts');
+    const uploadManifest = manifest();
+    (uploadManifest.platforms.salesforce as Record<string, unknown>).supportReportIssue = true;
+
+    await loaded.handler.onEvent({ data: dataFor(), manifest: uploadManifest, platformName: 'salesforce' });
+
+    expect(loaded.logRecorder.logAction).toHaveBeenCalledWith({ name: 'user description', data: 'Broken flow' });
+    expect(loaded.logRecorder.uploadLogs).toHaveBeenCalledWith({ serverUrl: 'https://server.example', uploadToServer: true });
+    expect(loaded.util.showNotification).toHaveBeenCalledWith({
+      level: 'success',
+      message: 'Successfully uploaded.',
+      ttl: 3000,
+    });
+  });
+
+  it('only saves the error report locally when the platform does not enable report upload', async () => {
     seedStorage({
       issueDescription: 'Broken flow',
     });
     const loaded = await loadAction('../../src/eventHandlers/rc-post-message-request/custom-button-click/errorLogging/logRecordSubmit.ts');
 
-    await loaded.handler.onEvent({ data: dataFor(), manifest: manifest() });
+    await loaded.handler.onEvent({ data: dataFor(), manifest: manifest(), platformName: 'salesforce' });
 
-    expect(loaded.logRecorder.logAction).toHaveBeenCalledWith({ name: 'user description', data: 'Broken flow' });
-    expect(loaded.logRecorder.uploadLogs).toHaveBeenCalledWith({ serverUrl: 'https://server.example' });
+    expect(loaded.logRecorder.uploadLogs).toHaveBeenCalledWith({ serverUrl: 'https://server.example', uploadToServer: false });
     expect(loaded.util.showNotification).toHaveBeenCalledWith({
       level: 'success',
-      message: 'Successfully uploaded.',
+      message: 'Error report saved to your device.',
       ttl: 3000,
+    });
+  });
+
+  it('warns that only a local copy was saved when the enabled upload fails', async () => {
+    const loaded = await loadAction(
+      '../../src/eventHandlers/rc-post-message-request/custom-button-click/errorLogging/logRecordSubmit.ts',
+      { logRecorder: { uploadLogs: vi.fn(async () => false) } },
+    );
+    const uploadManifest = manifest();
+    (uploadManifest.platforms.salesforce as Record<string, unknown>).supportReportIssue = true;
+
+    await loaded.handler.onEvent({ data: dataFor(), manifest: uploadManifest, platformName: 'salesforce' });
+
+    expect(loaded.util.showNotification).toHaveBeenCalledWith({
+      level: 'warning',
+      message: 'Upload failed. Error report saved to your device.',
+      ttl: 5000,
     });
   });
 

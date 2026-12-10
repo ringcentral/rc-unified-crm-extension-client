@@ -180,6 +180,20 @@ describe('basic page renderers', () => {
     });
   });
 
+  it('always renders the error report button regardless of supportReportIssue', async () => {
+    const supportPage = await loadPage('../../src/components/supportPage.ts');
+    const noFlagManifest = manifest();
+    delete (noFlagManifest.platforms.salesforce as Record<string, unknown>).supportReportIssue;
+
+    const support = supportPage.getSupportPageRender({
+      manifest: noFlagManifest,
+      platformName: 'salesforce',
+      isOnline: true,
+      rcAccountId: 'account-1',
+    });
+    expect(support.schema.properties.reportIssueButton).toBeDefined();
+  });
+
   it('renders feedback page schema and version form data', async () => {
     const feedbackPage = await loadPage('../../src/components/feedbackPage.ts');
 

@@ -136,7 +136,7 @@ describe('logRecorder', () => {
     vi.mocked(axios.get).mockResolvedValueOnce({ data: { presignedUrl: 'https://upload.example/report' } });
     vi.mocked(axios.put).mockResolvedValueOnce({ status: 200 });
 
-    await expect(logRecorder.uploadLogs({ serverUrl: 'https://server.example' })).resolves.toBe(true);
+    await expect(logRecorder.uploadLogs({ serverUrl: 'https://server.example', uploadToServer: true })).resolves.toBe(true);
     expect(axios.get).toHaveBeenCalledWith('https://server.example/debug/report/url');
     expect(axios.put).toHaveBeenCalledWith(
       'https://upload.example/report',
@@ -156,7 +156,21 @@ describe('logRecorder', () => {
     await logRecorder.startRecordingLogs();
     logRecorder.logAction({ name: 'NAVIGATE', data: { path: '/support' } });
     vi.mocked(axios.get).mockRejectedValueOnce(new Error('network'));
-    await expect(logRecorder.uploadLogs({ serverUrl: 'https://server.example' })).resolves.toBe(false);
+    await expect(logRecorder.uploadLogs({ serverUrl: 'https://server.example', uploadToServer: true })).resolves.toBe(false);
     expect(downloadTextFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('only downloads a local copy and skips the presigned URL request when upload is not enabled', async () => {
+    const logRecorder = await loadLogRecorder();
+    await logRecorder.startRecordingLogs();
+    logRecorder.logAction({ name: 'NAVIGATE', data: { path: '/settings' } });
+
+    await expect(logRecorder.uploadLogs({ serverUrl: 'https://server.example' })).resolves.toBe(false);
+    expect(axios.get).not.toHaveBeenCalled();
+    expect(axios.put).not.toHaveBeenCalled();
+    expect(downloadTextFile).toHaveBeenCalledWith({
+      filename: 'error-log-report.json',
+      text: expect.stringContaining('"summary"'),
+    });
   });
 });

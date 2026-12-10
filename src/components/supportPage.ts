@@ -40,12 +40,10 @@ function getSupportPageRender({ manifest, platformName, isOnline, rcAccountId })
                     type: "string",
                     description: t('pages.support.versionLabel', { version: manifest.version })
                 },
-                ...(manifest.platforms[platformName].supportReportIssue ? {
-                    reportIssueButton: {
-                        type: "string",
-                        title: t('pages.support.sendErrorReport'),
-                    }
-                } : {}),
+                reportIssueButton: {
+                    type: "string",
+                    title: t('pages.support.sendErrorReport'),
+                },
                 clearLogConflictsButton: {
                     type: "string",
                     title: t('pages.support.clearLogConflicts'),
