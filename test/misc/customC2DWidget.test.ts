@@ -172,6 +172,60 @@ describe('CustomC2DWidget', () => {
     expect(widget._hideTimer).toBeNull();
   });
 
+  it('hides when the hovered node is removed by a page update without hoverOut', async () => {
+    const widget = new CustomC2DWidget();
+    const container = document.createElement('div');
+    container.textContent = '+16505550100';
+    document.body.appendChild(container);
+
+    widget.setTarget({
+      target: container,
+      context: { phoneNumber: '+16505550100' },
+      rect: { right: 100, top: 50, height: 20 },
+    });
+    expect(widget._root.style.display).toBe('flex');
+
+    container.remove();
+    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(widget._root.style.display).toBe('none');
+    expect(widget._currentTarget).toBeUndefined();
+    expect(widget._mutationObserver).toBeNull();
+  });
+
+  it('hides when the hovered node content is replaced, but not on unrelated or hovered-widget changes', async () => {
+    const widget = new CustomC2DWidget();
+    const container = document.createElement('div');
+    container.textContent = '+16505550100';
+    const unrelated = document.createElement('div');
+    document.body.append(container, unrelated);
+    const item = {
+      target: container,
+      context: { phoneNumber: '+16505550100' },
+      rect: { right: 100, top: 50, height: 20 },
+    };
+    const settle = async () => {
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+
+    widget.setTarget(item);
+    unrelated.textContent = 'clock 12:00';
+    await settle();
+    expect(widget._root.style.display).toBe('flex');
+
+    widget._widgetHovering = true;
+    container.textContent = 'changed while hovering widget';
+    await settle();
+    expect(widget._root.style.display).toBe('flex');
+
+    widget._widgetHovering = false;
+    container.textContent = '+16505550999';
+    await settle();
+    expect(widget._root.style.display).toBe('none');
+  });
+
   it('ignores fetched icon responses without SVG content', async () => {
     vi.mocked(fetch).mockResolvedValue(new Response('<span>No icon</span>'));
     const widget = new CustomC2DWidget();
