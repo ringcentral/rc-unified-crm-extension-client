@@ -8,6 +8,7 @@ class CustomC2DWidget {
     declare _currentTarget: any;
     declare _lastContext: any;
     declare _hideTimer: any;
+    declare _mutationObserver: MutationObserver | null;
 
     constructor() {
         this._root = null;
@@ -19,7 +20,47 @@ class CustomC2DWidget {
         this._currentTarget = undefined;
         this._lastContext = undefined;
         this._hideTimer = null;
+        this._mutationObserver = null;
         this._injectDOM();
+    }
+
+    // ringcentral-c2d only emits hoverOut from a `mouseleave` listener on the number's container.
+    // If the page re-renders (node removed/replaced) while the number is hovered, the match is disposed
+    // without any hoverOut, so setTarget(undefined) never arrives and the widget would stay forever.
+    _hide() {
+        if (this._hideTimer) {
+            clearTimeout(this._hideTimer);
+            this._hideTimer = null;
+        }
+        this._currentTarget = undefined;
+        this._widgetHovering = false;
+        this._stopWatching();
+        if (this._root) this._root.style.display = 'none';
+    }
+
+    _stopWatching() {
+        if (this._mutationObserver) {
+            this._mutationObserver.disconnect();
+            this._mutationObserver = null;
+        }
+    }
+
+    _watchTarget(item) {
+        this._stopWatching();
+        const el = item?.target;
+        if (!el || typeof MutationObserver === 'undefined') return;
+        this._mutationObserver = new MutationObserver((mutations) => {
+            if (this._widgetHovering) return; // user is about to click the widget
+            const detached = !el.isConnected;
+            const touched = detached || mutations.some((m) => {
+                const t = m.target;
+                return t === el || el.contains(t) || t.contains(el);
+            });
+            // Hide when the hovered node vanished or its content changed. If the number still exists,
+            // the next mousemove makes the library create a fresh match and re-show the widget.
+            if (touched) this._hide();
+        });
+        this._mutationObserver.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
     }
 
     on(eventName, handler) {
@@ -63,13 +104,14 @@ class CustomC2DWidget {
             // Delay hiding to allow mouse to travel from number to widget
             this._hideTimer = setTimeout(() => {
                 if (!this._widgetHovering) {
-                    this._root.style.display = 'none';
+                    this._hide();
                 }
             }, 800);
             return;
         }
         this._lastContext = item.context || this._lastContext;
         this._root.style.display = 'flex';
+        this._watchTarget(item);
         const rect = item.rect;
         // place to the right, vertically centered
         const left = Math.floor(rect.right - 10); // overlap more to ensure pointer enters widget
@@ -174,7 +216,7 @@ class CustomC2DWidget {
         root.appendChild(this._scheduleBtn);
         root.appendChild(arrow);
         root.addEventListener('mouseenter', () => { this._widgetHovering = true; if (this._hideTimer) { clearTimeout(this._hideTimer); this._hideTimer = null; } });
-        root.addEventListener('mouseleave', () => { this._widgetHovering = false; if (this._hideTimer) { clearTimeout(this._hideTimer); } this._hideTimer = setTimeout(() => { if (!this._widgetHovering && !this._currentTarget) { this._root.style.display = 'none'; } }, 250); });
+        root.addEventListener('mouseleave', () => { this._widgetHovering = false; if (this._hideTimer) { clearTimeout(this._hideTimer); } this._hideTimer = setTimeout(() => { if (!this._widgetHovering && !this._currentTarget) { this._hide(); } }, 250); });
         // Prevent page click handlers from firing and causing hover-out side effects
         root.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); this._widgetHovering = true; if (this._hideTimer) { clearTimeout(this._hideTimer); this._hideTimer = null; } });
         root.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); });
