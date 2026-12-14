@@ -393,6 +393,39 @@ describe('customizedPage inputChanged remaining page handlers', () => {
     });
   });
 
+  it('selects a platform when its row is clicked', async () => {
+    const selectPlatformOnEvent = vi.fn(async () => undefined);
+    vi.doMock('../../src/eventHandlers/rc-post-message-request/custom-button-click/auth/selectPlatform.ts', () => ({
+      default: { onEvent: selectPlatformOnEvent },
+    }));
+    const loaded = await loadPageHandler(
+      '../../src/eventHandlers/rc-post-message-request/customizedPage/inputChanged/pages/platformSelectionPage.ts',
+    );
+    const platformList = [{ id: 'salesforce', name: 'salesforce' }];
+
+    await loaded.handler.onEvent({
+      data: dataFor({
+        keys: ['platforms'],
+        formData: {
+          platforms: 'salesforce=public',
+          platformList,
+          platformSearch: { search: '', filter: 'All' },
+        },
+      }),
+      ...context,
+    });
+
+    expect(selectPlatformOnEvent).toHaveBeenCalledWith(expect.objectContaining({
+      listButtonItemId: 'salesforce=public',
+      data: expect.objectContaining({
+        body: expect.objectContaining({
+          button: expect.objectContaining({ formData: expect.objectContaining({ platformList }) }),
+        }),
+      }),
+    }));
+    expect(loaded.platformSelectionPage.getPlatformSelectionPageRender).not.toHaveBeenCalled();
+  });
+
   it('validates hostname input and refreshes managed-auth state for private connectors', async () => {
     const loaded = await loadPageHandler(
       '../../src/eventHandlers/rc-post-message-request/customizedPage/inputChanged/pages/hostnameInputPage.ts',

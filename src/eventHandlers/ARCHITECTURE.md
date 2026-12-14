@@ -67,7 +67,7 @@ Routed by `data.body.button.id` (parsed as `{actionId}-{itemId}-action`).
 |---|---|---|
 | `authPage` | `auth/authPage.js` | API key login |
 | `hostnameInputPage` | `auth/hostnameInputPage.js` | Save hostname/env URL, re-register manifest |
-| `selectPlatform` | `auth/selectPlatform.js` | Save selected platform from list |
+| `selectPlatform` | `auth/selectPlatform.js` | Save selected platform (invoked by `platformSelectionPage` input-changed when a platform row is clicked; no per-row button) |
 | `factoryResetButton` | `auth/factoryResetButton.js` | Full reset: de-auth, clear platform, logout |
 | `insightlyGetApiKey` | `auth/insightlyGetApiKey.js` | Insightly-specific: retrieve API key |
 
@@ -181,7 +181,7 @@ This router has two separate dispatch passes on each event:
 | `editUserMappingPage` | `pages/editUserMappingPage.js` | Update user mapping edit form |
 | `userMappingPage` | `pages/userMappingPage.js` | Update user mapping list page |
 | `hostnameInputPage` | `pages/hostnameInputPage.js` | Update hostname input page |
-| `platformSelectionPage` | `pages/platformSelectionPage.js` | Update platform selection page |
+| `platformSelectionPage` | `pages/platformSelectionPage.js` | Update platform selection page on search/filter; selects the platform when a row is clicked |
 | `getMultiContactPopPromptPage` | `pages/getMultiContactPopPromptPage.js` | Update multiple-contact prompt page |
 | `calldownPage` | `pages/calldownPage.js` | Handle call back list search/filter (debounced) |
 | `googleSheetsPage` | `pages/googleSheetsPage.js` | Update Google Sheets user config page |
