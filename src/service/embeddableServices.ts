@@ -410,10 +410,6 @@ async function getServiceManifest() {
                             {
                                 id: 'onFirstRing',
                                 name: t('settings.callPop.onFirstRing')
-                            },
-                            {
-                                id: 'onAnswer',
-                                name: t('settings.callPop.onAnswer')
                             }
                         ],
                         value: userCore.getOutgoingCallPop(userSettings).value,

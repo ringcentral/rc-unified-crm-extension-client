@@ -57,10 +57,6 @@ function getContactSettingPageRender({ adminUserSettings, renderOverridingNumber
                                 {
                                     const: 'onFirstRing',
                                     title: 'On first ring'
-                                },
-                                {
-                                    const: 'onAnswer',
-                                    title: 'On answer'
                                 }
                             ]
                         }
@@ -141,7 +137,7 @@ function getContactSettingPageRender({ adminUserSettings, renderOverridingNumber
             openContactPageFromOutgoingCall:
             {
                 customizable: adminUserSettings?.openContactPageFromOutgoingCall?.customizable ?? true,
-                value: adminUserSettings?.openContactPageFromOutgoingCall?.value ?? 'disabled'
+                value: adminUserSettings?.openContactPageFromOutgoingCall?.value === 'onAnswer' ? 'onFirstRing' : (adminUserSettings?.openContactPageFromOutgoingCall?.value ?? 'disabled')
             },
             multiContactMatchBehavior:
             {

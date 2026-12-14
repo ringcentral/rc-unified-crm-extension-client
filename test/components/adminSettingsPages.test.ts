@@ -19,7 +19,7 @@ function adminUserSettings() {
     enableRetroCallLogSync: { customizable: false, value: false },
     oneTimeLog: { customizable: false, value: true },
     openContactPageFromIncomingCall: { customizable: false, value: 'onFirstRing' },
-    openContactPageFromOutgoingCall: { customizable: false, value: 'onAnswer' },
+    openContactPageFromOutgoingCall: { customizable: false, value: 'onFirstRing' },
     multiContactMatchBehavior: { customizable: false, value: 'openAllMatches' },
     openContactPageAfterCreation: { customizable: false, value: true },
     allowExtensionNumberLogging: { customizable: false, value: true },
@@ -180,6 +180,15 @@ describe('managed settings page renderers', () => {
       enableRetroCallLogSync: { customizable: true, value: true },
       oneTimeLog: { customizable: true, value: false },
     });
+  });
+
+  it('renders legacy outgoing onAnswer as onFirstRing in contact settings', async () => {
+    const contactPage = await loadPage('../../src/components/admin/managedSettings/contactSettingPage.ts');
+
+    const contact = contactPage.getContactSettingPageRender({
+      adminUserSettings: { openContactPageFromOutgoingCall: { customizable: true, value: 'onAnswer' } },
+    });
+    expect(contact.formData.openContactPageFromOutgoingCall.value).toBe('onFirstRing');
   });
 
   it('renders contact settings with extension-number logging controls', async () => {

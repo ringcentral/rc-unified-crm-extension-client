@@ -82,14 +82,6 @@ export async function onEvent({ data, popupContext }: EventOptions): Promise<voi
           }
           break;
         case 'Outbound':
-          if (userCore.getOutgoingCallPop(userSettings).value === 'onAnswer') {
-            if (popupContext.transferOnHold === data.call.telephonySessionId) {
-              // eslint-disable-next-line no-param-reassign
-              popupContext.transferOnHold = '';
-              break;
-            }
-            await contactCore.openContactPage({ manifest, platformName, phoneNumber: data.call.to.phoneNumber, multiContactMatchBehavior: userCore.getCallPopMultiMatchBehavior(userSettings).value, fromCallPop: true });
-          }
           break;
       }
       await cacheLogPageData({

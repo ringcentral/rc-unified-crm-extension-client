@@ -362,8 +362,10 @@ function getIncomingCallPop(userSettings) {
 }
 
 function getOutgoingCallPop(userSettings) {
+    const storedValue = userSettings?.openContactPageFromOutgoingCall?.value ?? 'disabled';
     return {
-        value: userSettings?.openContactPageFromOutgoingCall?.value ?? 'disabled',
+        // 'onAnswer' was removed for outgoing calls; treat legacy saved values as 'onFirstRing'
+        value: storedValue === 'onAnswer' ? 'onFirstRing' : storedValue,
         readOnly: userSettings?.openContactPageFromOutgoingCall?.customizable === undefined ? false : !userSettings?.openContactPageFromOutgoingCall?.customizable,
         readOnlyReason: !userSettings?.openContactPageFromOutgoingCall?.customizable ? 'This setting is managed by admin' : ''
     }

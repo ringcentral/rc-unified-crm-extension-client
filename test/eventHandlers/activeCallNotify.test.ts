@@ -217,7 +217,7 @@ describe('rc-active-call-notify event handler', () => {
     expect(readStorage()['call-log-data-ready-session-2'].isReady).toBe(false);
   });
 
-  it('opens outbound call-pop when outgoing pop is configured for answer', async () => {
+  it('does not open outbound call-pop on answer (handled on first ring)', async () => {
     seedStorage({
       userSettings: {
         allowExtensionNumberLogging: { value: true },
@@ -246,13 +246,7 @@ describe('rc-active-call-notify event handler', () => {
       type: 'rc-expandable-call-note-open',
       sessionId: 'session-3',
     }, '*');
-    expect(contactCore.openContactPage).toHaveBeenCalledWith({
-      manifest: manifest(),
-      platformName: 'salesforce',
-      phoneNumber: '+16505550300',
-      multiContactMatchBehavior: 'prompt',
-      fromCallPop: true,
-    });
+    expect(contactCore.openContactPage).not.toHaveBeenCalled();
     expect(cacheLogPageData).toHaveBeenCalledWith(expect.objectContaining({
       id: 'session-3',
       direction: 'Outbound',
@@ -313,41 +307,6 @@ describe('rc-active-call-notify event handler', () => {
     expect(popupContext.transferOnHold).toBe('');
     expect(contactCore.openContactPage).not.toHaveBeenCalledWith(expect.objectContaining({
       phoneNumber: '+16505550700',
-    }));
-  });
-
-  it('skips outbound answer call-pop for transferred-on-hold calls', async () => {
-    seedStorage({
-      userSettings: {
-        allowExtensionNumberLogging: { value: true },
-      },
-      implementedInterfaces: {},
-    });
-    vi.mocked(userCore.getOutgoingCallPop).mockReturnValue(setting('onAnswer'));
-    const handler = await loadActiveCallHandler();
-    const popupContext = { transferOnHold: 'telephony-transfer-out' };
-
-    await handler.onEvent({
-      popupContext,
-      data: {
-        requestId: 'request-outbound-transfer',
-        call: {
-          telephonyStatus: 'CallConnected',
-          direction: 'Outbound',
-          sessionId: 'session-transfer-out',
-          telephonySessionId: 'telephony-transfer-out',
-          from: { phoneNumber: '+18005550100' },
-          to: { phoneNumber: '+16505550800' },
-        },
-      },
-    });
-
-    expect(popupContext.transferOnHold).toBe('');
-    expect(contactCore.openContactPage).not.toHaveBeenCalledWith(expect.objectContaining({
-      phoneNumber: '+16505550800',
-    }));
-    expect(cacheLogPageData).toHaveBeenCalledWith(expect.objectContaining({
-      id: 'session-transfer-out',
     }));
   });
 
