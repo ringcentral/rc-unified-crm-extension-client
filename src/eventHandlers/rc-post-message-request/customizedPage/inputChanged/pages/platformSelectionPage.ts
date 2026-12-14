@@ -1,6 +1,7 @@
 import { createDebounceHandler } from '../../../../../lib/util';
 import platformSelectionPage from '../../../../../components/platformSelectionPage';
 import { getPlatformList } from '../../../../../service/manifestService';
+import selectPlatformHandler from '../../../custom-button-click/auth/selectPlatform';
 
 type UnknownRecord = Record<string, any>;
 
@@ -19,10 +20,18 @@ function getWidgetFrameWindow(): Window {
 const debouncePlatformSearch = createDebounceHandler('platformSearch');
 
 export async function onEvent({ data, manifest, platformInfo, platformName, platform }: EventOptions): Promise<void> {
-  void manifest;
-  void platformInfo;
-  void platformName;
-  void platform;
+  // Clicking a platform row selects it (the row itself is the action, not a button on it).
+  if (data.body.keys?.includes('platforms') && data.body.formData.platforms) {
+    await selectPlatformHandler.onEvent({
+      data: { ...data, body: { ...data.body, button: { ...data.body.button, formData: data.body.formData } } },
+      manifest: manifest as UnknownRecord,
+      platformInfo,
+      platformName,
+      platform,
+      listButtonItemId: data.body.formData.platforms,
+    });
+    return;
+  }
   const platformList = await getPlatformList();
   //Debounce search operations
   debouncePlatformSearch(data.body.formData.platformSearch.search, async (request: unknown) => {

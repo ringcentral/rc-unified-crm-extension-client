@@ -70,14 +70,7 @@ function getPlatformSelectionPageRender({ platformList, searchWord = '', selecte
             title: platform.displayName ?? platform.name,
             icon: platform.iconUrl ? platform.iconUrl : 'https://raw.githubusercontent.com/ringcentral/rc-unified-crm-extension-client/refs/heads/main/public/images/logo48.png',
             description: `by ${platform.developer.name}`,
-            meta: meta,
-            actions:[
-                {
-                    id: 'selectPlatform',
-                    title: t('common.buttons.connect'),
-                    icon: 'connect'
-                }
-            ]
+            meta: meta
         };
         platformListToRender.push(newPlatform);
     }
@@ -93,14 +86,7 @@ function getPlatformSelectionPageRender({ platformList, searchWord = '', selecte
         title: t('pages.platformSelection.noCrm'),
         icon: 'https://raw.githubusercontent.com/ringcentral/rc-unified-crm-extension-client/refs/heads/main/public/images/logo48.png',
         description: t('pages.platformSelection.noCrmDescription'),
-        meta: '',
-        actions: [
-            {
-                id: 'selectPlatform',
-                title: t('pages.platformSelection.noCrmContinue'),
-                icon: 'connect'
-            }
-        ]
+        meta: ''
     });
     return {
         id: 'platformSelectionPage',
