@@ -8,6 +8,11 @@ beforeEach(async () => {
 });
 
 describe('user settings getters', () => {
+  it('maps legacy outgoing call pop "onAnswer" to "onFirstRing"', () => {
+    expect(userCore.getOutgoingCallPop({ openContactPageFromOutgoingCall: { value: 'onAnswer' } }).value).toBe('onFirstRing');
+    expect(userCore.getIncomingCallPop({ openContactPageFromIncomingCall: { value: 'onAnswer' } }).value).toBe('onAnswer');
+  });
+
   it('uses documented defaults for key feature toggles', () => {
     expect(userCore.getAutoLogCallSetting({}).value).toBe(false);
     expect(userCore.getAutoLogSMSSetting({}).value).toBe(false);
@@ -302,7 +307,7 @@ describe('user settings getters', () => {
       ['getCallPopSetting', 'popupLogPageAfterCall', true],
       ['getSMSPopSetting', 'popupLogPageAfterSMS', true],
       ['getIncomingCallPop', 'openContactPageFromIncomingCall', 'onFirstRing'],
-      ['getOutgoingCallPop', 'openContactPageFromOutgoingCall', 'onAnswer'],
+      ['getOutgoingCallPop', 'openContactPageFromOutgoingCall', 'onFirstRing'],
       ['getCallPopMultiMatchBehavior', 'multiContactMatchBehavior', 'openAllMatches'],
       ['getopenContactPageAfterCreationSetting', 'openContactPageAfterCreation', true],
       ['getDeveloperModeSetting', 'developerMode', true],
