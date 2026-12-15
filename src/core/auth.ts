@@ -438,10 +438,12 @@ async function onAuthCallback({ serverUrl, callbackUri, useLicense }: UnknownRec
     }
     const crmUserInfo = { name: res.data.name };
     await chrome.storage.local.set({ crmUserInfo });
-    setAuth(true, crmUserInfo.name);
+    // Store the JWT before notifying the widget: setAuth(true) makes the widget fire contact/call-log
+    // requests immediately, and they must read the new token rather than a stale or missing one.
     await chrome.storage.local.set({
         ['rcUnifiedCrmExtJwt']: res.data.jwtToken
     });
+    setAuth(true, crmUserInfo.name);
     void recordCrmAuthorization({
         serverUrl, connector: platformInfo['platform-info'],
         extensionInfo: rcInfo.value.cachedData.extensionInfo,

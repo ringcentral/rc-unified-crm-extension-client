@@ -79,7 +79,47 @@ export async function handleSessionInvalidResponse(response: UnknownRecord | nul
   return handleCrmAuthRequiredResponse({ showUserNotification: false });
 }
 
-export async function handleCrmAuthRequiredResponse({ showUserNotification = true }: { showUserNotification?: boolean } = {}): Promise<boolean> {
+// The JWT a request was sent with: Bearer header first, then the jwtToken query param.
+// Returns undefined when the request config is unknown, null when it carried no token.
+export function getRequestJwtToken(config: UnknownRecord | null | undefined): string | null | undefined {
+  if (!config) {
+    return undefined;
+  }
+  const authorization = config.headers?.Authorization || config.headers?.authorization;
+  if (typeof authorization === 'string' && authorization.startsWith('Bearer ')) {
+    return authorization.slice('Bearer '.length) || null;
+  }
+  const paramToken = config.params instanceof URLSearchParams
+    ? config.params.get('jwtToken')
+    : config.params?.jwtToken;
+  if (typeof paramToken === 'string' && paramToken) {
+    return paramToken;
+  }
+  try {
+    const urlToken = new URL(config.url ?? '', 'http://localhost').searchParams.get('jwtToken');
+    return urlToken || null;
+  } catch {
+    return null;
+  }
+}
+
+// A 400 for a request sent before a newer JWT was stored (e.g. calls fired while the OAuth callback
+// was still saving the new token) says nothing about the stored session and must not clear it.
+async function isStaleAuthFailure(requestToken: string | null | undefined): Promise<boolean> {
+  if (requestToken === undefined) {
+    return false;
+  }
+  const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get({ rcUnifiedCrmExtJwt: null });
+  return !!rcUnifiedCrmExtJwt && rcUnifiedCrmExtJwt !== requestToken;
+}
+
+export async function handleCrmAuthRequiredResponse({
+  showUserNotification = true,
+  requestToken,
+}: { showUserNotification?: boolean; requestToken?: string | null } = {}): Promise<boolean> {
+  if (await isStaleAuthFailure(requestToken)) {
+    return false;
+  }
   const now = Date.now();
   if (now - lastCrmAuthCacheClearTime < 5000) {
     return false;
@@ -110,7 +150,7 @@ export async function handleApiError(error: UnknownRecord, options: { showUserNo
   if (!isCrmAuthRequiredError(error)) {
     return false;
   }
-  return handleCrmAuthRequiredResponse(options);
+  return handleCrmAuthRequiredResponse({ ...options, requestToken: getRequestJwtToken(error.config) });
 }
 
 const apiErrorHandler = {

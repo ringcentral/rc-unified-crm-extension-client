@@ -16,7 +16,7 @@ import embeddableServices from '../../src/service/embeddableServices.ts';
 import adminCore from '../../src/core/admin.ts';
 import userCore from '../../src/core/user.ts';
 import { loadModule } from '../helpers/loadModule';
-import { getWidgetPostMessages } from '../setup/widgetFrameMock';
+import { getWidgetFrameWindow, getWidgetPostMessages } from '../setup/widgetFrameMock';
 import { readStorage, seedStorage } from '../setup/storageHelpers';
 
 vi.mock('axios', () => ({
@@ -1259,6 +1259,50 @@ describe('auth core', () => {
       },
       targetOrigin: '*',
     });
+  });
+
+  it('stores the new JWT before telling the widget the user is authorized', async () => {
+    localStorage.setItem('sdk-rc-widgetplatform', JSON.stringify({ owner_id: 'ext-1' }));
+    seedStorage({
+      rcUnifiedCrmExtJwt: 'stale-jwt',
+      'platform-info': {
+        platformName: 'salesforce',
+        hostname: 'crm.example',
+      },
+    });
+    vi.mocked(openDB).mockResolvedValue({
+      get: vi.fn(async () => ({
+        value: {
+          cachedData: {
+            extensionInfo: {
+              id: 'extension-1',
+              account: { id: 'account-1' },
+              contact: { email: 'user@example.test' },
+            },
+          },
+        },
+      })),
+    } as unknown as Awaited<ReturnType<typeof openDB>>);
+    vi.mocked(axios.get).mockResolvedValueOnce({
+      data: { jwtToken: 'fresh-jwt', name: 'OAuth User', returnMessage: { message: 'Authorized' } },
+    });
+    // The widget fires CRM requests as soon as it is told the user is authorized,
+    // and those requests read the JWT from storage.
+    let jwtSeenWhenAuthorized: unknown;
+    vi.mocked(getWidgetFrameWindow().postMessage).mockImplementation((message: any) => {
+      if (message?.type === 'rc-adapter-update-authorization-status' && message.authorized === true) {
+        jwtSeenWhenAuthorized = readStorage().rcUnifiedCrmExtJwt;
+      }
+    });
+    const authCore = await loadAuthCore();
+
+    await authCore.onAuthCallback({
+      serverUrl: 'https://server.example',
+      callbackUri: 'https://redirect.example/callback?state=platform%3Dsalesforce&code=abc',
+      useLicense: false,
+    });
+
+    expect(jwtSeenWhenAuthorized).toBe('fresh-jwt');
   });
 
   it('returns early for connector OAuth callbacks without a JWT token', async () => {
