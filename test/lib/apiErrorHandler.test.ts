@@ -143,6 +143,84 @@ describe('apiErrorHandler', () => {
 
     expect(showNotification).not.toHaveBeenCalled();
   });
+  describe('stale auth failures', () => {
+    const authRequired = { status: 400, data: { message: 'Please authorize CRM platform' } };
+    const stubStoredJwt = (jwt: string | null) => {
+      vi.stubGlobal('chrome', {
+        storage: { local: { get: vi.fn(async () => ({ rcUnifiedCrmExtJwt: jwt })) } },
+      });
+    };
+
+    beforeEach(() => {
+      vi.mocked(authCore.clearLocalCrmAuthState).mockResolvedValue(true);
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('extracts the request JWT from Bearer header, params, or URL', async () => {
+      const { getRequestJwtToken } = await loadApiErrorHandler();
+
+      expect(getRequestJwtToken(undefined)).toBeUndefined();
+      expect(getRequestJwtToken({ headers: { Authorization: 'Bearer a' } })).toBe('a');
+      expect(getRequestJwtToken({ headers: { authorization: 'Bearer b' } })).toBe('b');
+      expect(getRequestJwtToken({ headers: {}, params: { jwtToken: 'c' } })).toBe('c');
+      expect(getRequestJwtToken({ headers: {}, params: new URLSearchParams('jwtToken=d') })).toBe('d');
+      expect(getRequestJwtToken({ headers: {}, url: '/contact?jwtToken=e' })).toBe('e');
+      expect(getRequestJwtToken({ headers: {}, url: '/contact' })).toBeNull();
+    });
+
+    it('ignores a 400 from a request that carried no token when a JWT is now stored', async () => {
+      stubStoredJwt('new-jwt');
+      const { default: apiErrorHandler } = await loadApiErrorHandler();
+
+      await expect(apiErrorHandler.handleApiError({
+        response: authRequired,
+        config: { headers: {}, url: '/contact' },
+      })).resolves.toBe(false);
+
+      expect(authCore.clearLocalCrmAuthState).not.toHaveBeenCalled();
+      expect(trackCrmAuthFail).not.toHaveBeenCalled();
+    });
+
+    it('ignores a 400 from a request that used an older token than the stored one', async () => {
+      stubStoredJwt('new-jwt');
+      const { default: apiErrorHandler } = await loadApiErrorHandler();
+
+      await expect(apiErrorHandler.handleApiError({
+        response: authRequired,
+        config: { headers: { Authorization: 'Bearer expired-jwt' } },
+      })).resolves.toBe(false);
+
+      expect(authCore.clearLocalCrmAuthState).not.toHaveBeenCalled();
+    });
+
+    it('still clears the session when the failing request used the stored token', async () => {
+      stubStoredJwt('current-jwt');
+      const { default: apiErrorHandler } = await loadApiErrorHandler();
+
+      await expect(apiErrorHandler.handleApiError({
+        response: authRequired,
+        config: { headers: { Authorization: 'Bearer current-jwt' } },
+      })).resolves.toBe(true);
+
+      expect(authCore.clearLocalCrmAuthState).toHaveBeenCalledTimes(1);
+    });
+
+    it('still clears when no JWT is stored for a request that had none', async () => {
+      stubStoredJwt(null);
+      const { default: apiErrorHandler } = await loadApiErrorHandler();
+
+      await expect(apiErrorHandler.handleApiError({
+        response: authRequired,
+        config: { headers: {} },
+      })).resolves.toBe(true);
+
+      expect(authCore.clearLocalCrmAuthState).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('Pipedrive auto reconnect', () => {
     const invalidResponse = { data: { successful: false, errorCode: 'CRM_SESSION_INVALID' } };
 
