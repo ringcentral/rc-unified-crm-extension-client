@@ -550,9 +550,11 @@ async function seedCallLoggerState(extension, serverOrigin, overrides = {}) {
 }
 
 async function seedMessageLoggerState(extension, serverOrigin, overrides = {}) {
+  const manifestUrl = `${serverOrigin}/e2e/message-logger-manifest`;
   const state = {
     ...defaultExtensionState,
     customCrmManifest: e2eCallLogManifest(serverOrigin),
+    manifestUrl,
     'platform-info': {
       platformName: 'salesforce',
       hostname: '127.0.0.1',
@@ -570,6 +572,7 @@ async function seedMessageLoggerState(extension, serverOrigin, overrides = {}) {
     },
     ...overrides,
   };
+  await extension.context.route(manifestUrl, (route) => route.fulfill({ json: state.customCrmManifest }));
   await seedExtensionStorage(extension, state);
   return state;
 }
