@@ -1,7 +1,11 @@
 const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
-require('dotenv').config();
+
+const isJointE2E = process.env.AC_JOINT_E2E === '1';
+if (!isJointE2E) {
+    require('dotenv').config();
+}
 
 function getManifestNameForBranch({ name, currentBranch, isBranchedFromBeta }) {
     const betaSuffix = ' - Release Candidate';
@@ -37,10 +41,7 @@ async function runBuild() {
     const svgr = require('esbuild-plugin-svgr');
     const { sassPlugin } = require('esbuild-sass-plugin');
 
-    // delete embeddable index
-    fs.rm('./dist', { recursive: true, force: true }, (err) => { });
-    // delete dist folder
-    fs.rm('./public/embeddable/index.html', { recursive: true, force: true }, (err) => { });
+    await fs.promises.rm('./dist', { recursive: true, force: true });
 
     try {
         // find styled-components issue and fix it
@@ -49,36 +50,39 @@ async function runBuild() {
         fs.writeFileSync('./node_modules/styled-components/dist/styled-components.browser.esm.js', dependencyFile);
     } catch (e) { console.log(e) }
 
-    // Check git branch and update manifest.json name accordingly
-    try {
-        const currentBranch = execSync('git branch --show-current', { encoding: 'utf8' }).trim();
-        const manifestPath = './public/manifest.json';
-
-        // Check if current branch is branched from 'beta'
-        let isBranchedFromBeta = false;
+    // Joint tests use the public assets and manifest from the selected revision.
+    if (!isJointE2E) {
+        await fs.promises.rm('./public/embeddable/index.html', { recursive: true, force: true });
         try {
-            execSync('git merge-base --is-ancestor beta HEAD', { encoding: 'utf8' });
-            isBranchedFromBeta = true;
-        } catch {
-            // beta is not an ancestor of current branch
-        }
+            const currentBranch = execSync('git branch --show-current', { encoding: 'utf8' }).trim();
+            const manifestPath = './public/manifest.json';
 
-        updateManifestNameForBranch({ manifestPath, currentBranch, isBranchedFromBeta });
-    } catch (e) {
-        console.log('Error updating manifest for branch:', e.message);
+            let isBranchedFromBeta = false;
+            try {
+                execSync('git merge-base --is-ancestor beta HEAD', { encoding: 'utf8' });
+                isBranchedFromBeta = true;
+            } catch {
+                // beta is not an ancestor of current branch
+            }
+
+            updateManifestNameForBranch({ manifestPath, currentBranch, isBranchedFromBeta });
+        } catch (e) {
+            console.log('Error updating manifest for branch:', e.message);
+        }
     }
 
-    build({
+    await build({
         entryPoints: ['src/content.ts', 'src/popup.ts', 'src/sw.ts', 'src/root.tsx'],
         loader: { '.js': 'jsx', '.ts': 'ts', '.tsx': 'tsx', '.png': 'dataurl' },
         bundle: true,
         jsx: 'automatic',
         write: true,
         outdir: 'dist',
+        sourcemap: isJointE2E && process.env.AC_JOINT_DEBUG === '1',
         define: {
-            'process.env.MIXPANEL_TOKEN': JSON.stringify(process.env?.MIXPANEL_TOKEN ?? ""),
-            'process.env.MIXPANEL_RAW_IDS_ENABLED': JSON.stringify(process.env?.MIXPANEL_RAW_IDS_ENABLED ?? "true"),
-            'process.env.RC_CLIENT_ID': JSON.stringify(process.env?.RC_CLIENT_ID ?? "")
+            'process.env.MIXPANEL_TOKEN': JSON.stringify(isJointE2E ? '' : process.env.MIXPANEL_TOKEN ?? ''),
+            'process.env.MIXPANEL_RAW_IDS_ENABLED': JSON.stringify(isJointE2E ? 'true' : process.env.MIXPANEL_RAW_IDS_ENABLED ?? 'true'),
+            'process.env.RC_CLIENT_ID': JSON.stringify(isJointE2E ? '' : process.env.RC_CLIENT_ID ?? '')
         },
         plugins: [
             sassPlugin({
