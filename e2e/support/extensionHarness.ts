@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { chromium, type BrowserContext } from '@playwright/test';
+import { chromium } from '@playwright/test';
 
 const extensionPath = path.resolve(__dirname, '..', '..', 'dist');
 const defaultChromePaths = [
@@ -39,48 +39,48 @@ async function assertBuiltExtension() {
 export async function launchExtensionContext() {
   await assertBuiltExtension();
   const userDataDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'app-connect-e2e-'));
-  let context: BrowserContext | undefined;
-  async function close() {
-    try {
-      await context?.close();
-    } finally {
-      await fsp.rm(userDataDir, { recursive: true, force: true, maxRetries: 3 });
+  const context = await chromium.launchPersistentContext(userDataDir, {
+    ...getBrowserLaunchTarget(),
+    headless: process.env.E2E_HEADLESS === '1',
+    args: [
+      `--disable-extensions-except=${extensionPath}`,
+      `--load-extension=${extensionPath}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+    ],
+  });
+
+  await context.route('**/*', (route) => {
+    const url = route.request().url();
+    if (
+      url.startsWith('chrome-extension://') ||
+      url.startsWith('http://127.0.0.1:') ||
+      url.startsWith('data:') ||
+      url.startsWith('blob:')
+    ) {
+      return route.continue();
+    }
+    return route.abort();
+  });
+
+  let serviceWorker = context.serviceWorkers().find((worker) => worker.url().endsWith('/sw.js'));
+  while (!serviceWorker) {
+    const candidate = await context.waitForEvent('serviceworker');
+    if (candidate.url().endsWith('/sw.js')) {
+      serviceWorker = candidate;
     }
   }
+  const extensionId = new URL(serviceWorker.url()).host;
 
-  try {
-    context = await chromium.launchPersistentContext(userDataDir, {
-      ...getBrowserLaunchTarget(),
-      headless: process.env.E2E_HEADLESS === '1',
-      args: [
-        `--disable-extensions-except=${extensionPath}`,
-        `--load-extension=${extensionPath}`,
-        '--no-first-run',
-        '--no-default-browser-check',
-      ],
-    });
-
-    await context.route('**/*', (route) => {
-      const url = route.request().url();
-      if (
-        url.startsWith('chrome-extension://') ||
-        url.startsWith('http://127.0.0.1:') ||
-        url.startsWith('data:') ||
-        url.startsWith('blob:')
-      ) {
-        return route.continue();
-      }
-      return route.abort();
-    });
-
-    const isExtensionWorker = (worker: { url(): string }) => worker.url().endsWith('/sw.js');
-    const serviceWorker = context.serviceWorkers().find(isExtensionWorker)
-      ?? await context.waitForEvent('serviceworker', { predicate: isExtensionWorker, timeout: 30_000 });
-    return { context, extensionId: new URL(serviceWorker.url()).host, serviceWorker, close };
-  } catch (error) {
-    await close().catch(() => {});
-    throw error;
-  }
+  return {
+    context,
+    extensionId,
+    serviceWorker,
+    async close() {
+      await context.close();
+      await fsp.rm(userDataDir, { recursive: true, force: true });
+    },
+  };
 }
 
 export async function seedExtensionStorage(extension, seed) {

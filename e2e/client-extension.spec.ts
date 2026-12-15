@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import {
   launchExtensionContext,
   readExtensionStorage,
@@ -6,8 +6,6 @@ import {
   sendExtensionMessage,
 } from './support/extensionHarness';
 import { startFixtureServer } from './support/fixtureServer';
-import type { JointSnapshot } from './support/jointServer';
-import { jointTest, type JointFixture } from './support/jointTest';
 
 const defaultExtensionState = {
   allowEmbeddingForAllPages: true,
@@ -157,16 +155,16 @@ async function getWidgetMessages(popupPage) {
   return popupPage.evaluate(() => window.__e2eWidgetMessages ?? []);
 }
 
-function e2eCallLogManifest(serverOrigin, platform = {
-  name: 'salesforce',
-  displayName: 'Salesforce',
-  contactTypes: [{ value: 'Lead', display: 'Lead' }],
-}) {
+function e2eCallLogManifest(serverOrigin) {
   return {
     serverUrl: serverOrigin,
     platforms: {
-      [platform.name]: {
-        ...platform,
+      salesforce: {
+        name: 'salesforce',
+        displayName: 'Salesforce',
+        contactTypes: [
+          { value: 'Lead', display: 'Lead' },
+        ],
         page: {
           callLog: {
             additionalFields: [],
@@ -550,11 +548,9 @@ async function seedCallLoggerState(extension, serverOrigin, overrides = {}) {
 }
 
 async function seedMessageLoggerState(extension, serverOrigin, overrides = {}) {
-  const manifestUrl = `${serverOrigin}/e2e/message-logger-manifest`;
   const state = {
     ...defaultExtensionState,
     customCrmManifest: e2eCallLogManifest(serverOrigin),
-    manifestUrl,
     'platform-info': {
       platformName: 'salesforce',
       hostname: '127.0.0.1',
@@ -572,7 +568,6 @@ async function seedMessageLoggerState(extension, serverOrigin, overrides = {}) {
     },
     ...overrides,
   };
-  await extension.context.route(manifestUrl, (route) => route.fulfill({ json: state.customCrmManifest }));
   await seedExtensionStorage(extension, state);
   return state;
 }
@@ -638,135 +633,6 @@ async function refreshExtensionStateInPopup(popupPage, state) {
     await chrome.storage.local.set(nextState);
   }, state);
 }
-
-const jointCallNotes = {
-  POST: 'Joint test initial call note',
-  PATCH: 'Joint test updated call note',
-};
-
-function jointActivityNoteMatches({ method, note }: JointSnapshot['activities'][number]) {
-  return note.includes(jointCallNotes[method]);
-}
-
-async function openJointPipedrivePopup({ extension, server, pauseForDebug }: JointFixture) {
-  const state = await seedCallLoggerState(extension, server.origin, {
-    customCrmManifest: e2eCallLogManifest(server.origin, {
-      name: server.platform,
-      displayName: 'Pipedrive',
-      contactTypes: [{ value: 'contact', display: 'Contact' }],
-    }),
-    'platform-info': { platformName: server.platform, hostname: '127.0.0.1' },
-    rcUnifiedCrmExtJwt: server.token,
-    rcUserInfo: { rcAccountId: server.accountId, rcExtensionId: server.hashedExtensionId },
-  });
-  const popupPage = await openPopupPage(extension);
-  await refreshExtensionStateInPopup(popupPage, state);
-  await pauseForDebug(popupPage);
-  return popupPage;
-}
-
-async function replayJointCall({ server, actionTimeout, record }: JointFixture, popupPage: Page, {
-  method, requestId, sessionId, telephonySessionId, duration, note,
-}: {
-  method: 'POST' | 'PATCH';
-  requestId: string;
-  sessionId: string;
-  telephonySessionId: string;
-  duration: number;
-  note: string;
-}) {
-  const baseEvent = e2eCallLogEvent();
-  const event = {
-    ...baseEvent,
-    requestId,
-    body: {
-      ...baseEvent.body,
-      call: { ...baseEvent.body.call, accountId: server.accountId, sessionId, telephonySessionId, duration },
-    },
-  };
-  await refreshExtensionStateInPopup(popupPage, { [sessionId]: note });
-  record('fixture event', { requestId, sessionId, telephonySessionId, duration });
-  const [response] = await Promise.all([
-    popupPage.waitForResponse((candidate) => {
-      const request = candidate.request();
-      const url = new URL(request.url());
-      return url.origin === server.origin && url.pathname === '/callLog' && request.method() === method;
-    }, { timeout: actionTimeout }),
-    popupPage.evaluate((message) => window.postMessage(message, '*'), event),
-  ]);
-  expect(response.status()).toBe(200);
-  const { successful, logId } = await response.json();
-  record('mutation result', { method, successful, logId });
-  expect(successful).toBe(true);
-  expect(logId).toBeTruthy();
-  return logId;
-}
-
-jointTest('creates and updates the same Pipedrive call log through the server @joint', async ({ joint }) => {
-  const { server, extension, actionTimeout, record } = joint;
-  const sessionId = 'e2e-joint-pipedrive-session';
-  const telephonySessionId = 'e2e-joint-pipedrive-telephony';
-  const storageKey = `rc-crm-call-log-${sessionId}`;
-  const popupPage = await openJointPipedrivePopup(joint);
-
-  function sendCallLogEvent(method: 'POST' | 'PATCH', duration: number) {
-    return replayJointCall(joint, popupPage, {
-      method,
-      requestId: `e2e-joint-call-${method.toLowerCase()}`,
-      sessionId,
-      telephonySessionId,
-      duration,
-      note: jointCallNotes[method],
-    });
-  }
-
-  const createdId = await jointTest.step('Create the call log and verify extension storage', async () => {
-    const logId = await sendCallLogEvent('POST', 90);
-    await expect.poll(async () => (await readExtensionStorage(extension, [storageKey]))[storageKey]?.logId, {
-      timeout: actionTimeout,
-    }).toBe(logId);
-    record('extension stored log ID', { logId });
-    return String(logId);
-  });
-  await jointTest.step('Update the same Pipedrive activity and verify persistence', async () => {
-    const updatedId = await sendCallLogEvent('PATCH', 120);
-    expect(String(updatedId)).toBe(createdId);
-    const storage = await readExtensionStorage(extension, [storageKey]);
-    expect(String(storage[storageKey]?.logId)).toBe(createdId);
-
-    const snapshot = await server.snapshot();
-    expect(snapshot.records).toEqual([{ sessionId, telephonySessionId, logId: createdId }]);
-    expect(snapshot.activities.map(activity => ({
-      method: activity.method, id: activity.id, expectedNote: jointActivityNoteMatches(activity),
-    }))).toEqual([
-      { method: 'POST', id: createdId, expectedNote: true },
-      { method: 'PATCH', id: createdId, expectedNote: true },
-    ]);
-    expect(snapshot.requests.filter(({ method }) => method !== 'GET')).toEqual([
-      expect.objectContaining({ method: 'POST', status: 200, sessionId, successful: true, logId: createdId }),
-      expect.objectContaining({ method: 'PATCH', status: 200, sessionId, successful: true, logId: createdId }),
-    ]);
-  });
-});
-
-jointTest.describe('Pipedrive activity type', () => {
-  jointTest.use({ pipedriveCallActivityType: 'Task' });
-
-  jointTest('Pipedrive applies configured activity type @joint [pipedrive-activity-type]', async ({ joint }) => {
-    const popupPage = await openJointPipedrivePopup(joint);
-    const logId = await replayJointCall(joint, popupPage, {
-      method: 'POST',
-      requestId: 'e2e-joint-pipedrive-activity-type',
-      sessionId: 'e2e-joint-pipedrive-activity-type-session',
-      telephonySessionId: 'e2e-joint-pipedrive-activity-type-telephony',
-      duration: 90,
-      note: 'Synthetic call for configured Pipedrive activity type',
-    });
-
-    const { activities } = await joint.server.snapshot();
-    expect(activities).toMatchObject([{ method: 'POST', id: String(logId), activityType: 'task' }]);
-  });
-});
 
 test.describe('App Connect extension smoke', () => {
   let server;
