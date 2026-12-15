@@ -28,3 +28,9 @@ This project is `rc-unified-crm-extension-client/`, the browser extension client
 - Pull-request CI and release verification require lint, source/test/E2E type checks, coverage, and Playwright E2E before packaging.
 - Commit the root `package-lock.json` with dependency changes. Use `npm.cmd ci` for clean installs and CI; use `npm.cmd install` only when intentionally updating dependencies and review the resulting lockfile.
 - Preserve `.npmrc`'s `omit-lockfile-registry-resolved=true` so the lock pins versions and integrity without hardcoding a registry. Resolve and verify updates against the configured Nexus registry, which may lag npmjs; do not bypass it or lower security minimums to work around unavailable packages.
+
+## Customer-Reported Client/Server Bugs
+
+- Turn the report into a focused `@joint` Playwright scenario when validating the symptom requires both the extension and the Server. Use the issue ID in the test title and keep the inputs synthetic.
+- Run the scenario before editing product code. Confirm it fails on the reported behavior and save the timeline. A startup or fixture failure needs diagnosis before it can establish a product regression.
+- Fix the owning code and rerun the same scenario and assertion. Keep both results and run the affected repo's focused tests. Follow the [reported-issue workflow](../rc-unified-crm-extension/docs/developers/index.md#reproduce-a-reported-issue) for commands and inputs.
