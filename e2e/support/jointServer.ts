@@ -14,7 +14,7 @@ export interface JointSnapshot {
     successful?: boolean;
     logId?: string;
   }[];
-  activities: { method: 'POST' | 'PATCH'; id: string; note: string }[];
+  activities: { method: 'POST' | 'PATCH'; id: string; note: string; activityType?: string }[];
   records: { sessionId: string; telephonySessionId: string; logId: string }[];
 }
 
@@ -70,11 +70,12 @@ function waitForServer<T extends 'ready' | 'snapshot'>(child: ChildProcess, type
   });
 }
 
-export async function startJointServer() {
+export async function startJointServer({ pipedriveCallActivityType }: { pipedriveCallActivityType?: string } = {}) {
   const serverDir = process.env.AC_JOINT_SERVER_DIR;
   if (!serverDir) throw new Error('Run the joint browser scenario with npm run test:e2e:joint.');
   const debug = process.env.AC_JOINT_DEBUG === '1';
-  const child = fork(path.join(serverDir, '.ts-build', 'tests', 'e2e', 'support', 'jointServer.js'), {
+  const args = pipedriveCallActivityType === undefined ? [] : [pipedriveCallActivityType];
+  const child = fork(path.join(serverDir, '.ts-build', 'tests', 'e2e', 'support', 'jointServer.js'), args, {
     cwd: serverDir,
     env: Object.fromEntries(Object.entries(process.env).filter(([key]) => childEnvironmentKeys.has(key.toUpperCase()))),
     execArgv: debug ? ['--inspect=127.0.0.1:0', '--enable-source-maps'] : [],
