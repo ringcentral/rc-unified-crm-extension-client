@@ -14,6 +14,7 @@
     "typecheck:e2e": "tsc -p tsconfig.e2e.json --noEmit",
     "pretest:e2e": "npm run build",
     "test:e2e": "playwright test",
+    "test:e2e:joint": "node scripts/run-joint-e2e.cjs",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage"
   },
