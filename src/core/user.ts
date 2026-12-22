@@ -663,6 +663,16 @@ function getLogDateFormatSetting(userSettings) {
     }
 }
 
+// 'default' keeps each CRM's existing message log date formats. The server
+// treats a missing or unknown value the same way.
+function getMessageLogDateFormatSetting(userSettings) {
+    return {
+        value: userSettings?.messageLogDateFormat?.value ?? 'default',
+        readOnly: userSettings?.messageLogDateFormat?.customizable === undefined ? false : !userSettings?.messageLogDateFormat?.customizable,
+        readOnlyReason: !userSettings?.messageLogDateFormat?.customizable ? 'This setting is managed by admin' : ''
+    }
+}
+
 function getAddCallLogDurationSetting(userSettings) {
     return {
         value: userSettings?.addCallLogDuration?.value ?? true,
@@ -844,6 +854,7 @@ const userCore = {
     getAddCallLogContactNumberSetting,
     getAddCallLogDateTimeSetting,
     getLogDateFormatSetting,
+    getMessageLogDateFormatSetting,
     getAddCallLogDurationSetting,
     getAddCallLogResultSetting,
     getAddCallLogRecordingSetting,
@@ -915,6 +926,7 @@ export {
     getAddCallLogContactNumberSetting,
     getAddCallLogDateTimeSetting,
     getLogDateFormatSetting,
+    getMessageLogDateFormatSetting,
     getAddCallLogDurationSetting,
     getAddCallLogResultSetting,
     getAddCallLogRecordingSetting,

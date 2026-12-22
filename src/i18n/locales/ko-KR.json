@@ -275,6 +275,11 @@
       "dateFormatEU24H": "EU - 24시간 (예: 15/01/2024 14:30:45)",
       "dateFormatEU12H": "EU - 12시간 (예: 15/01/2024 02:30:45 PM)"
     },
+    "messageLogDetails": {
+      "groupName": "메시지 로그 세부 정보",
+      "dateFormat": "날짜 형식",
+      "dateFormatDesc": "SMS, 음성 메일 및 팩스 로그의 날짜 및 시간 형식"
+    },
     "autoLogPreferences": {
       "groupName": "자동 로그 기본 설정",
       "groupDesc": "자동 로깅 시나리오에 대한 기본 설정 구성",
@@ -435,6 +440,7 @@
     "multipleAssociations": "연결된 \"{associations}\"이(가) 여러 개 있습니다."
   },
   "dateFormats": {
+    "crmDefault": "CRM 기본값(현재 형식 유지)",
     "general12H": "2024-01-15 02:30:45 PM - 일반 12시간",
     "general24H": "2024-01-15 14:30:45 - 일반 24시간",
     "us12H": "01/15/2024 02:30:45 PM - 미국 12시간",

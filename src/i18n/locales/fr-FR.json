@@ -275,6 +275,11 @@
       "dateFormatEU24H": "EU - 24H (ex. 15/01/2024 14:30:45)",
       "dateFormatEU12H": "EU - 12H (ex. 15/01/2024 02:30:45 PM)"
     },
+    "messageLogDetails": {
+      "groupName": "Détails du journal des messages",
+      "dateFormat": "Format de date",
+      "dateFormatDesc": "Le format de la date et de l'heure dans les journaux de SMS, de messages vocaux et de fax"
+    },
     "autoLogPreferences": {
       "groupName": "Préférences de journalisation automatique",
       "groupDesc": "Configurer les préférences pour les scénarios de journalisation automatique",
@@ -435,6 +440,7 @@
     "multipleAssociations": "Il y a plusieurs \"{associations}\" associés."
   },
   "dateFormats": {
+    "crmDefault": "Par défaut du CRM (conserver le format actuel)",
     "general12H": "2024-01-15 02:30:45 PM - Général 12H",
     "general24H": "2024-01-15 14:30:45 - Général 24H",
     "us12H": "01/15/2024 02:30:45 PM - US 12H",

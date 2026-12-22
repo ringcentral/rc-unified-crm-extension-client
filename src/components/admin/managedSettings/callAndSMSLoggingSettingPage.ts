@@ -123,6 +123,51 @@ function getCallAndSMSLoggingSettingPageRender({ adminUserSettings }: UnknownRec
                         }
                     }
                 },
+                messageLogDateFormat: {
+                    type: 'object',
+                    title: t('settings.messageLogDetails.dateFormat'),
+                    description: t('settings.messageLogDetails.dateFormatDesc'),
+                    properties: {
+                        customizable: {
+                            type: 'boolean',
+                            title: t('common.labels.customizableByUser')
+                        },
+                        value: {
+                            type: 'string',
+                            title: t('common.labels.value'),
+                            oneOf: [
+                                {
+                                    const: 'default',
+                                    title: t('dateFormats.crmDefault')
+                                },
+                                {
+                                    const: 'YYYY-MM-DD hh:mm:ss A',
+                                    title: t('settings.callLogDetails.dateFormatGlobal12H')
+                                },
+                                {
+                                    const: 'YYYY-MM-DD HH:mm:ss',
+                                    title: t('settings.callLogDetails.dateFormatGlobal24H')
+                                },
+                                {
+                                    const: 'MM/DD/YYYY hh:mm:ss A',
+                                    title: t('settings.callLogDetails.dateFormatUS12H')
+                                },
+                                {
+                                    const: 'MM/DD/YYYY HH:mm:ss',
+                                    title: t('settings.callLogDetails.dateFormatUS24H')
+                                },
+                                {
+                                    const: 'DD/MM/YYYY hh:mm:ss A',
+                                    title: t('settings.callLogDetails.dateFormatEU12H')
+                                },
+                                {
+                                    const: 'DD/MM/YYYY HH:mm:ss',
+                                    title: t('settings.callLogDetails.dateFormatEU24H')
+                                }
+                            ]
+                        }
+                    }
+                },
                 section: {
                     type: "string",
                     oneOf: [{
@@ -162,6 +207,9 @@ function getCallAndSMSLoggingSettingPageRender({ adminUserSettings }: UnknownRec
                 "ui:collapsible": true,
             },
             selectedMessageLog: {
+                "ui:collapsible": true,
+            },
+            messageLogDateFormat: {
                 "ui:collapsible": true,
             },
             submitButtonOptions: {
@@ -208,6 +256,11 @@ function getCallAndSMSLoggingSettingPageRender({ adminUserSettings }: UnknownRec
             {
                 customizable: adminUserSettings?.selectedMessageLog?.customizable ?? true,
                 value: adminUserSettings?.selectedMessageLog?.value ?? false
+            },
+            messageLogDateFormat:
+            {
+                customizable: adminUserSettings?.messageLogDateFormat?.customizable ?? true,
+                value: adminUserSettings?.messageLogDateFormat?.value ?? 'default'
             }
         }
     }
