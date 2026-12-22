@@ -831,6 +831,57 @@ async function getServiceManifest() {
         ],
     });
     services.settings.push({
+        id: "messageLogDetails",
+        type: "section",
+        name: t('settings.messageLogDetails.groupName'),
+        groupId: "logging",
+        items: [
+            {
+                id: "messageLogDateFormat",
+                type: "option",
+                name: t('settings.messageLogDetails.dateFormat'),
+                description: t('settings.messageLogDetails.dateFormatDesc'),
+                options: [
+                    // Keeps each CRM's existing SMS, voicemail and fax log formats.
+                    {
+                        id: "default",
+                        name: t('dateFormats.crmDefault')
+                    },
+                    // ISO 8601 and Standard Formats
+                    {
+                        id: "YYYY-MM-DD hh:mm:ss A",
+                        name: t('dateFormats.general12H')
+                    },
+                    {
+                        id: "YYYY-MM-DD HH:mm:ss",
+                        name: t('dateFormats.general24H')
+                    },
+                    // US Formats
+                    {
+                        id: "MM/DD/YYYY hh:mm:ss A",
+                        name: t('dateFormats.us12H')
+                    },
+                    {
+                        id: "MM/DD/YYYY HH:mm:ss",
+                        name: t('dateFormats.us24H')
+                    },
+                    // European Formats
+                    {
+                        id: "DD/MM/YYYY hh:mm:ss A",
+                        name: t('dateFormats.eu12H')
+                    },
+                    {
+                        id: "DD/MM/YYYY HH:mm:ss",
+                        name: t('dateFormats.eu24H')
+                    }
+                ],
+                value: userCore.getMessageLogDateFormatSetting(userSettings).value,
+                readOnly: userCore.getMessageLogDateFormatSetting(userSettings).readOnly,
+                readOnlyReason: userCore.getMessageLogDateFormatSetting(userSettings).readOnlyReason
+            }
+        ],
+    });
+    services.settings.push({
         id: "autoLogPreferences",
         type: "section",
         name: t('settings.autoLogPreferences.groupName'),

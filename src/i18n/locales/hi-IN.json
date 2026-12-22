@@ -268,6 +268,11 @@
       "dateFormatEU24H": "EU - 24H (जैसे 15/01/2024 14:30:45)",
       "dateFormatEU12H": "EU - 12H (जैसे 15/01/2024 02:30:45 PM)"
     },
+    "messageLogDetails": {
+      "groupName": "संदेश लॉग विवरण",
+      "dateFormat": "दिनांक फ़ॉर्मेट",
+      "dateFormatDesc": "SMS, वॉइसमेल और फ़ैक्स लॉग में दिनांक और समय का फ़ॉर्मेट"
+    },
     "autoLogPreferences": {
       "groupName": "ऑटो लॉग प्राथमिकताएं",
       "groupDesc": "ऑटो लॉगिंग स्थितियों के लिए प्राथमिकताएं सेट करें",
@@ -423,6 +428,7 @@
     "multipleAssociations": "कई संबद्ध \"{associations}\" हैं."
   },
   "dateFormats": {
+    "crmDefault": "CRM डिफ़ॉल्ट (मौजूदा फ़ॉर्मेट रखें)",
     "general12H": "2024-01-15 02:30:45 PM - सामान्य 12H",
     "general24H": "2024-01-15 14:30:45 - सामान्य 24H",
     "us12H": "01/15/2024 02:30:45 PM - US 12H",

@@ -185,6 +185,7 @@ describe('user settings getters', () => {
       ['getAddCallLogContactNumberSetting', true],
       ['getAddCallLogDateTimeSetting', true],
       ['getLogDateFormatSetting', 'YYYY-MM-DD hh:mm:ss A'],
+      ['getMessageLogDateFormatSetting', 'default'],
       ['getAddCallLogDurationSetting', true],
       ['getAddCallLogResultSetting', true],
       ['getAddCallLogRecordingSetting', true],
@@ -232,6 +233,7 @@ describe('user settings getters', () => {
       addCallLogContactNumber: { value: false, customizable: false },
       addCallLogDateTime: { value: false, customizable: false },
       logDateFormat: { value: 'MM/DD/YYYY HH:mm:ss', customizable: false },
+      messageLogDateFormat: { value: 'DD/MM/YYYY HH:mm:ss', customizable: false },
       addCallLogDuration: { value: false, customizable: false },
       addCallLogResult: { value: false, customizable: false },
       addCallLogRecording: { value: false, customizable: false },
@@ -272,6 +274,7 @@ describe('user settings getters', () => {
       ['getAddCallLogContactNumberSetting', false],
       ['getAddCallLogDateTimeSetting', false],
       ['getLogDateFormatSetting', 'MM/DD/YYYY HH:mm:ss'],
+      ['getMessageLogDateFormatSetting', 'DD/MM/YYYY HH:mm:ss'],
       ['getAddCallLogDurationSetting', false],
       ['getAddCallLogResultSetting', false],
       ['getAddCallLogRecordingSetting', false],
@@ -338,6 +341,7 @@ describe('user settings getters', () => {
       ['getAddCallLogContactNumberSetting', 'addCallLogContactNumber', false],
       ['getAddCallLogDateTimeSetting', 'addCallLogDateTime', false],
       ['getLogDateFormatSetting', 'logDateFormat', 'YYYY/MM/DD'],
+      ['getMessageLogDateFormatSetting', 'messageLogDateFormat', 'MM/DD/YYYY hh:mm:ss A'],
       ['getAddCallLogDurationSetting', 'addCallLogDuration', false],
       ['getAddCallLogResultSetting', 'addCallLogResult', false],
       ['getAddCallLogRecordingSetting', 'addCallLogRecording', false],
@@ -364,5 +368,21 @@ describe('user settings getters', () => {
         readOnlyReason: '',
       });
     }
+  });
+
+  it('keeps the message log date format separate from the call log date format', () => {
+    expect(userCore.getMessageLogDateFormatSetting({
+      logDateFormat: { value: 'DD/MM/YYYY HH:mm:ss', customizable: false },
+    })).toMatchObject({ value: 'default', readOnly: false });
+    expect(userCore.getLogDateFormatSetting({
+      messageLogDateFormat: { value: 'DD/MM/YYYY HH:mm:ss', customizable: false },
+    })).toMatchObject({ value: 'YYYY-MM-DD hh:mm:ss A', readOnly: false });
+  });
+
+  it('passes through a user-selected message log date format when no admin setting exists', () => {
+    expect(userCore.getMessageLogDateFormatSetting({
+      messageLogDateFormat: { value: 'YYYY-MM-DD HH:mm:ss' },
+    })).toMatchObject({ value: 'YYYY-MM-DD HH:mm:ss', readOnly: false });
+    expect(userCore.getMessageLogDateFormatSetting(undefined)).toMatchObject({ value: 'default', readOnly: false });
   });
 });

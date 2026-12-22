@@ -348,6 +348,58 @@ describe('embeddableServices', () => {
     expect(visibleOptions.items.map((item) => item.id)).not.toContain('deniedByPermission');
   });
 
+  it('adds a message log details section after call log details with the CRM default first', async () => {
+    seedStorage({
+      isAdmin: false,
+      crmAuthed: true,
+      crmUserInfo: { name: 'CRM User' },
+      userPermissions: {},
+      userSettings: {
+        messageLogDateFormat: { value: 'DD/MM/YYYY HH:mm:ss', customizable: false },
+      },
+    });
+    const { embeddableServices, userCore } = await loadEmbeddableServices({
+      userCoreOverrides: {
+        getMessageLogDateFormatSetting: (userSettings) => setting(userSettings?.messageLogDateFormat?.value, {
+          readOnly: true,
+          readOnlyReason: 'This setting is managed by admin',
+        }),
+      },
+    });
+    const service = await embeddableServices.getServiceManifest();
+
+    const settingIds = service.settings.map((item) => item.id);
+    expect(settingIds.indexOf('messageLogDetails')).toBe(settingIds.indexOf('callLogDetails') + 1);
+    const section = service.settings.find((item) => item.id === 'messageLogDetails');
+    expect(section).toMatchObject({
+      type: 'section',
+      groupId: 'logging',
+      name: 'settings.messageLogDetails.groupName',
+    });
+    expect(section.items).toHaveLength(1);
+    expect(section.items[0]).toMatchObject({
+      id: 'messageLogDateFormat',
+      type: 'option',
+      name: 'settings.messageLogDetails.dateFormat',
+      description: 'settings.messageLogDetails.dateFormatDesc',
+      value: 'DD/MM/YYYY HH:mm:ss',
+      readOnly: true,
+      readOnlyReason: 'This setting is managed by admin',
+    });
+    expect(section.items[0].options).toEqual([
+      { id: 'default', name: 'dateFormats.crmDefault' },
+      { id: 'YYYY-MM-DD hh:mm:ss A', name: 'dateFormats.general12H' },
+      { id: 'YYYY-MM-DD HH:mm:ss', name: 'dateFormats.general24H' },
+      { id: 'MM/DD/YYYY hh:mm:ss A', name: 'dateFormats.us12H' },
+      { id: 'MM/DD/YYYY HH:mm:ss', name: 'dateFormats.us24H' },
+      { id: 'DD/MM/YYYY hh:mm:ss A', name: 'dateFormats.eu12H' },
+      { id: 'DD/MM/YYYY HH:mm:ss', name: 'dateFormats.eu24H' },
+    ]);
+    expect((userCore as Record<string, any>).getMessageLogDateFormatSetting).toHaveBeenCalledWith(expect.objectContaining({
+      messageLogDateFormat: { value: 'DD/MM/YYYY HH:mm:ss', customizable: false },
+    }));
+  });
+
   it('adds built-in appointment and extension-number settings for supported platforms', async () => {
     const { service } = await loadAuthedAdminServiceManifest();
 

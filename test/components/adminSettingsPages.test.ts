@@ -182,6 +182,38 @@ describe('managed settings page renderers', () => {
     });
   });
 
+  it('renders the managed message log date format with the CRM default first', async () => {
+    const loggingPage = await loadPage('../../src/components/admin/managedSettings/callAndSMSLoggingSettingPage.ts');
+
+    const defaults = loggingPage.getCallAndSMSLoggingSettingPageRender({});
+    const property = defaults.schema.properties.messageLogDateFormat;
+    expect(property.type).toBe('object');
+    expect(property.title).toEqual(expect.any(String));
+    expect(property.properties.customizable.type).toBe('boolean');
+    expect(property.properties.value.type).toBe('string');
+    expect(property.properties.value.oneOf.map((item) => item.const)).toEqual([
+      'default',
+      'YYYY-MM-DD hh:mm:ss A',
+      'YYYY-MM-DD HH:mm:ss',
+      'MM/DD/YYYY hh:mm:ss A',
+      'MM/DD/YYYY HH:mm:ss',
+      'DD/MM/YYYY hh:mm:ss A',
+      'DD/MM/YYYY HH:mm:ss',
+    ]);
+    expect(Object.keys(defaults.schema.properties).indexOf('messageLogDateFormat'))
+      .toBeLessThan(Object.keys(defaults.schema.properties).indexOf('section'));
+    expect(defaults.uiSchema.messageLogDateFormat).toEqual({ 'ui:collapsible': true });
+    expect(defaults.formData.messageLogDateFormat).toEqual({ customizable: true, value: 'default' });
+
+    const managed = loggingPage.getCallAndSMSLoggingSettingPageRender({
+      adminUserSettings: {
+        ...adminUserSettings(),
+        messageLogDateFormat: { customizable: false, value: 'DD/MM/YYYY HH:mm:ss' },
+      },
+    });
+    expect(managed.formData.messageLogDateFormat).toEqual({ customizable: false, value: 'DD/MM/YYYY HH:mm:ss' });
+  });
+
   it('renders legacy outgoing onAnswer as onFirstRing in contact settings', async () => {
     const contactPage = await loadPage('../../src/components/admin/managedSettings/contactSettingPage.ts');
 
