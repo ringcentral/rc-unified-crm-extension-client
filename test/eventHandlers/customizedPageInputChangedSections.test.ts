@@ -42,6 +42,13 @@ async function loadSectionHandler(modulePath, overrides: Record<string, any> = {
     default: callLogDetailsSettingPage,
   }));
 
+  const messageLogDetailsSettingPage = {
+    getMessageLogDetailsSettingPageRender: vi.fn((props) => ({ id: 'messageLogDetailsSettingPage', props })),
+  };
+  vi.doMock('../../src/components/admin/managedSettings/callAndSMSLoggingSetting/messageLogDetailsSettingPage.ts', () => ({
+    default: messageLogDetailsSettingPage,
+  }));
+
   const serverSideLoggingPage = {
     getServerSideLoggingSettingPageRender: vi.fn((props) => ({ id: 'serverSideLoggingSettingPage', props })),
   };
@@ -158,6 +165,7 @@ async function loadSectionHandler(modulePath, overrides: Record<string, any> = {
     handler,
     pageMocks,
     callLogDetailsSettingPage,
+    messageLogDetailsSettingPage,
     serverSideLoggingPage,
     managedAuthenticationPage,
     managedAuthUserPage,
@@ -311,6 +319,24 @@ describe('customizedPage inputChanged section handlers', () => {
     expect(loaded.callLogDetailsSettingPage.getCallLogDetailsSettingPageRender).toHaveBeenCalledWith(expect.objectContaining({
       serverSideLoggingSubscribed: false,
     }));
+  });
+
+  it('renders message log details with the saved admin settings and opens the page', async () => {
+    const loaded = await loadSectionHandler(
+      '../../src/eventHandlers/rc-post-message-request/customizedPage/inputChanged/sections/messageLogDetailsSetting.ts',
+    );
+
+    await loaded.handler.onEvent(context);
+
+    const { adminSettings } = await readStorage();
+    expect(loaded.messageLogDetailsSettingPage.getMessageLogDetailsSettingPageRender).toHaveBeenCalledWith({
+      adminUserSettings: adminSettings.userSettings,
+    });
+    expect(getWidgetPostMessages()).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        message: { type: 'rc-adapter-navigate-to', path: '/customized/messageLogDetailsSettingPage' },
+      }),
+    ]));
   });
 
   it('renders server-side logging section with subscription and additional field values', async () => {

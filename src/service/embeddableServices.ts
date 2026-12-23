@@ -922,11 +922,6 @@ async function getServiceManifest() {
                 name: t('settings.messageLogDetails.dateFormat'),
                 description: t('settings.messageLogDetails.dateFormatDesc'),
                 options: [
-                    // Keeps each CRM's existing SMS, voicemail and fax log formats.
-                    {
-                        id: "default",
-                        name: t('dateFormats.crmDefault')
-                    },
                     // ISO 8601 and Standard Formats
                     {
                         id: "YYYY-MM-DD hh:mm:ss A",

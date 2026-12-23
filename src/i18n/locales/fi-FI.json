@@ -440,7 +440,6 @@
     "multipleAssociations": "Useita liitettyjä kohteita \"{associations}\"."
   },
   "dateFormats": {
-    "crmDefault": "CRM:n oletus (säilytä nykyinen muoto)",
     "general12H": "2024-01-15 02:30:45 PM - Yleinen 12 h",
     "general24H": "2024-01-15 14:30:45 - Yleinen 24 h",
     "us12H": "01/15/2024 02:30:45 PM - US 12 h",

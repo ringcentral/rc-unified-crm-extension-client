@@ -157,6 +157,7 @@ describe('managed settings page renderers', () => {
     });
     expect(logging.schema.properties.section.oneOf.map((item) => item.const)).toEqual([
       'callLogDetailsSetting',
+      'messageLogDetailsSetting',
       'autoLogPreferences',
     ]);
     expect(logging.formData).toMatchObject({
@@ -183,17 +184,23 @@ describe('managed settings page renderers', () => {
     });
   });
 
-  it('renders the managed message log date format with the CRM default first', async () => {
+  it('keeps the message log date format off the activity logging page', async () => {
     const loggingPage = await loadPage('../../src/components/admin/managedSettings/callAndSMSLoggingSettingPage.ts');
 
-    const defaults = loggingPage.getCallAndSMSLoggingSettingPageRender({});
-    const property = defaults.schema.properties.messageLogDateFormat;
-    expect(property.type).toBe('object');
-    expect(property.title).toEqual(expect.any(String));
-    expect(property.properties.customizable.type).toBe('boolean');
-    expect(property.properties.value.type).toBe('string');
-    expect(property.properties.value.oneOf.map((item) => item.const)).toEqual([
-      'default',
+    const logging = loggingPage.getCallAndSMSLoggingSettingPageRender({ adminUserSettings: adminUserSettings() });
+
+    expect(logging.schema.properties).not.toHaveProperty('messageLogDateFormat');
+    expect(logging.uiSchema).not.toHaveProperty('messageLogDateFormat');
+    expect(logging.formData).not.toHaveProperty('messageLogDateFormat');
+  });
+
+  it('renders the managed message log date format on its own page', async () => {
+    const detailsPage = await loadPage('../../src/components/admin/managedSettings/callAndSMSLoggingSetting/messageLogDetailsSettingPage.ts');
+
+    const defaults = detailsPage.getMessageLogDetailsSettingPageRender({});
+    expect(defaults.id).toBe('messageLogDetailsSettingPage');
+    expect(Object.keys(defaults.schema.properties)).toEqual(['messageLogDateFormat']);
+    expect(defaults.schema.properties.messageLogDateFormat.properties.value.oneOf.map((item) => item.const)).toEqual([
       'YYYY-MM-DD hh:mm:ss A',
       'YYYY-MM-DD HH:mm:ss',
       'MM/DD/YYYY hh:mm:ss A',
@@ -201,18 +208,21 @@ describe('managed settings page renderers', () => {
       'DD/MM/YYYY hh:mm:ss A',
       'DD/MM/YYYY HH:mm:ss',
     ]);
-    expect(Object.keys(defaults.schema.properties).indexOf('messageLogDateFormat'))
-      .toBeLessThan(Object.keys(defaults.schema.properties).indexOf('section'));
     expect(defaults.uiSchema.messageLogDateFormat).toEqual({ 'ui:collapsible': true });
-    expect(defaults.formData.messageLogDateFormat).toEqual({ customizable: true, value: 'default' });
+    expect(defaults.uiSchema.submitButtonOptions).toBeDefined();
+    expect(defaults.formData).toEqual({
+      messageLogDateFormat: { customizable: true, value: 'YYYY-MM-DD hh:mm:ss A' },
+    });
 
-    const managed = loggingPage.getCallAndSMSLoggingSettingPageRender({
-      adminUserSettings: {
-        ...adminUserSettings(),
-        messageLogDateFormat: { customizable: false, value: 'DD/MM/YYYY HH:mm:ss' },
-      },
+    const managed = detailsPage.getMessageLogDetailsSettingPageRender({
+      adminUserSettings: { messageLogDateFormat: { customizable: false, value: 'DD/MM/YYYY HH:mm:ss' } },
     });
     expect(managed.formData.messageLogDateFormat).toEqual({ customizable: false, value: 'DD/MM/YYYY HH:mm:ss' });
+
+    const legacy = detailsPage.getMessageLogDetailsSettingPageRender({
+      adminUserSettings: { messageLogDateFormat: { customizable: false, value: 'default' } },
+    });
+    expect(legacy.formData.messageLogDateFormat).toEqual({ customizable: false, value: 'YYYY-MM-DD hh:mm:ss A' });
   });
 
   it('renders legacy outgoing onAnswer as onFirstRing in contact settings', async () => {

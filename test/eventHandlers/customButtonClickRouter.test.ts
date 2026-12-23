@@ -336,6 +336,7 @@ describe('custom button click router', () => {
       'callAndSMSLoggingSettingPage-row-1-action',
       'contactSettingPage-row-1-action',
       'callLogDetailsSettingPage-row-1-action',
+      'messageLogDetailsSettingPage-row-1-action',
       'autoLogPreferenceSettingPage-row-1-action',
       'advancedFeaturesSettingPage-row-1-action',
       'customSettingsPage-row-1-action',
@@ -351,7 +352,7 @@ describe('custom button click router', () => {
         ...baseContext,
       });
     }
-    expect(handlers.generalSettings.onEvent).toHaveBeenCalledTimes(12);
+    expect(handlers.generalSettings.onEvent).toHaveBeenCalledTimes(13);
   });
 
   it('refreshes license status from the router refresh action', async () => {

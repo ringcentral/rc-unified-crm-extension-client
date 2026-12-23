@@ -102,7 +102,7 @@ Routed by `data.body.button.id` (parsed as `{actionId}-{itemId}-action`).
 
 | Button ID | File | What it does |
 |---|---|---|
-| `callAndSMSLoggingSettingPage`, `contactSettingPage`, `callLogDetailsSettingPage`, `autoLogPreferenceSettingPage`, `advancedFeaturesSettingPage`, `customSettingsPage`, `customizeTabsSettingPage`, `widgetSettingsPage`, `notificationLevelSettingPage`, `phoneNumberFormatPage`, `clickToDialEmbedPage` | `adminSettings/adminSettingsFormSubmit.js` | Generic admin settings save for all settings form pages |
+| `callAndSMSLoggingSettingPage`, `contactSettingPage`, `callLogDetailsSettingPage`, `messageLogDetailsSettingPage`, `autoLogPreferenceSettingPage`, `advancedFeaturesSettingPage`, `customSettingsPage`, `customizeTabsSettingPage`, `widgetSettingsPage`, `notificationLevelSettingPage`, `phoneNumberFormatPage`, `clickToDialEmbedPage` | `adminSettings/adminSettingsFormSubmit.js` | Generic admin settings save for all settings form pages |
 | `saveServerSideLoggingButton` | `adminSettings/saveServerSideLogging.js` | Save server-side logging config |
 | `generateRingcxWebhookUrlButton`, `regenerateRingcxWebhookUrlButton`, `confirmRingcxWebhookRotateButton`, `cancelRingcxWebhookRotateButton` | `adminSettings/ringcxWebhookUrl.js` | Generate, or regenerate (after confirmation), the RingCX call events URL and its custom header value |
 | `doNotLogNumbersSubmitButton` | `adminSettings/doNotLogNumbersSubmit.js` | Save the "do not log" phone number list |
@@ -216,6 +216,7 @@ This router has two separate dispatch passes on each event:
 | `advancedFeaturesSetting` | `sections/advancedFeaturesSetting.js` | Render advanced features settings section |
 | `customSettings` | `sections/customSettings.js` | Render custom settings section |
 | `callLogDetailsSetting` | `sections/callLogDetailsSetting.js` | Render call log details settings section |
+| `messageLogDetailsSetting` | `sections/messageLogDetailsSetting.js` | Render message log details settings section |
 | `autoLogPreferences` | `sections/autoLogPreferences.js` | Render auto-log preferences settings section |
 | `userMapping` | `sections/userMapping.js` | Render user mapping settings section |
 | `googleSheetsAdminConfig` | `sections/googleSheetsAdminConfig.js` | Render admin Google Sheets config section |

@@ -34,6 +34,7 @@ import contactSettingHandler from './sections/contactSetting';
 import advancedFeaturesSettingHandler from './sections/advancedFeaturesSetting';
 import customSettingsHandler from './sections/customSettings';
 import callLogDetailsSettingHandler from './sections/callLogDetailsSetting';
+import messageLogDetailsSettingHandler from './sections/messageLogDetailsSetting';
 import autoLogPreferencesHandler from './sections/autoLogPreferences';
 import userMappingHandler from './sections/userMapping';
 import googleSheetsAdminConfigHandler from './sections/googleSheetsAdminConfig';
@@ -223,6 +224,9 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
             break;
         case 'callLogDetailsSetting':
             await callLogDetailsSettingHandler.onEvent({ data, manifest, platformInfo, platformName, platform });
+            break;
+        case 'messageLogDetailsSetting':
+            await messageLogDetailsSettingHandler.onEvent({ data, manifest, platformInfo, platformName, platform });
             break;
         case 'autoLogPreferences':
             await autoLogPreferencesHandler.onEvent({ data, manifest, platformInfo, platformName, platform });

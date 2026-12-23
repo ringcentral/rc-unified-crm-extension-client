@@ -440,7 +440,6 @@
     "multipleAssociations": "Er zijn meerdere gekoppelde \"{associations}\"."
   },
   "dateFormats": {
-    "crmDefault": "CRM-standaard (huidig formaat behouden)",
     "general12H": "2024-01-15 02:30:45 PM - Algemeen 12U",
     "general24H": "2024-01-15 14:30:45 - Algemeen 24U",
     "us12H": "01/15/2024 02:30:45 PM - VS 12U",
