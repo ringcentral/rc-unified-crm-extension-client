@@ -397,6 +397,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
         case 'callAndSMSLoggingSettingPage':
         case 'contactSettingPage':
         case 'callLogDetailsSettingPage':
+        case 'messageLogDetailsSettingPage':
         case 'autoLogPreferenceSettingPage':
         case 'advancedFeaturesSettingPage':
         case 'customSettingsPage':

@@ -428,7 +428,6 @@
     "multipleAssociations": "有多个关联的 \"{associations}\"。"
   },
   "dateFormats": {
-    "crmDefault": "CRM 預設（保留現有格式）",
     "general12H": "2024-01-15 02:30:45 PM - 通用 12 小时",
     "general24H": "2024-01-15 14:30:45 - 通用 24 小时",
     "us12H": "01/15/2024 02:30:45 PM - 美国 12 小时",

@@ -428,7 +428,6 @@
     "multipleAssociations": "Il y a plusieurs \"{associations}\" associés."
   },
   "dateFormats": {
-    "crmDefault": "Par défaut du CRM (conserver le format actuel)",
     "general12H": "2024-01-15 02:30:45 PM - Général 12H",
     "general24H": "2024-01-15 14:30:45 - Général 24H",
     "us12H": "01/15/2024 02:30:45 PM - US 12H",

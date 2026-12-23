@@ -27,7 +27,6 @@ const MUST_BE_TRANSLATED_KEYS = [
   'settings.messageLogDetails.groupName',
   'settings.messageLogDetails.dateFormat',
   'settings.messageLogDetails.dateFormatDesc',
-  'dateFormats.crmDefault',
 ];
 
 function collectLeafKeyPaths(obj: Record<string, unknown>, prefix = ''): string[] {

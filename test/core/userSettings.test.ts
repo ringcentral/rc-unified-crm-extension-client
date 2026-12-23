@@ -185,7 +185,7 @@ describe('user settings getters', () => {
       ['getAddCallLogContactNumberSetting', true],
       ['getAddCallLogDateTimeSetting', true],
       ['getLogDateFormatSetting', 'YYYY-MM-DD hh:mm:ss A'],
-      ['getMessageLogDateFormatSetting', 'default'],
+      ['getMessageLogDateFormatSetting', 'YYYY-MM-DD hh:mm:ss A'],
       ['getAddCallLogDurationSetting', true],
       ['getAddCallLogResultSetting', true],
       ['getAddCallLogRecordingSetting', true],
@@ -373,7 +373,7 @@ describe('user settings getters', () => {
   it('keeps the message log date format separate from the call log date format', () => {
     expect(userCore.getMessageLogDateFormatSetting({
       logDateFormat: { value: 'DD/MM/YYYY HH:mm:ss', customizable: false },
-    })).toMatchObject({ value: 'default', readOnly: false });
+    })).toMatchObject({ value: 'YYYY-MM-DD hh:mm:ss A', readOnly: false });
     expect(userCore.getLogDateFormatSetting({
       messageLogDateFormat: { value: 'DD/MM/YYYY HH:mm:ss', customizable: false },
     })).toMatchObject({ value: 'YYYY-MM-DD hh:mm:ss A', readOnly: false });
@@ -383,6 +383,12 @@ describe('user settings getters', () => {
     expect(userCore.getMessageLogDateFormatSetting({
       messageLogDateFormat: { value: 'YYYY-MM-DD HH:mm:ss' },
     })).toMatchObject({ value: 'YYYY-MM-DD HH:mm:ss', readOnly: false });
-    expect(userCore.getMessageLogDateFormatSetting(undefined)).toMatchObject({ value: 'default', readOnly: false });
+    expect(userCore.getMessageLogDateFormatSetting(undefined)).toMatchObject({ value: 'YYYY-MM-DD hh:mm:ss A', readOnly: false });
+  });
+
+  it.each(['default', 'YYYY', ''])('shows the default format for the stored message log date format %j', (value) => {
+    expect(userCore.getMessageLogDateFormatSetting({
+      messageLogDateFormat: { value, customizable: false },
+    })).toMatchObject({ value: 'YYYY-MM-DD hh:mm:ss A', readOnly: true });
   });
 });

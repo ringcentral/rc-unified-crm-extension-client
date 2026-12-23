@@ -428,7 +428,6 @@
     "multipleAssociations": "複数の関連付けられた「{associations}」があります。"
   },
   "dateFormats": {
-    "crmDefault": "CRMの既定（現在の形式を維持）",
     "general12H": "2024-01-15 02:30:45 PM - 一般12時間",
     "general24H": "2024-01-15 14:30:45 - 一般24時間",
     "us12H": "01/15/2024 02:30:45 PM - US 12時間",

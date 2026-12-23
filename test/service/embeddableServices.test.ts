@@ -348,7 +348,7 @@ describe('embeddableServices', () => {
     expect(visibleOptions.items.map((item) => item.id)).not.toContain('deniedByPermission');
   });
 
-  it('adds a message log details section after call log details with the CRM default first', async () => {
+  it('adds a message log details section after call log details without a CRM default option', async () => {
     seedStorage({
       isAdmin: false,
       crmAuthed: true,
@@ -387,7 +387,6 @@ describe('embeddableServices', () => {
       readOnlyReason: 'This setting is managed by admin',
     });
     expect(section.items[0].options).toEqual([
-      { id: 'default', name: 'dateFormats.crmDefault' },
       { id: 'YYYY-MM-DD hh:mm:ss A', name: 'dateFormats.general12H' },
       { id: 'YYYY-MM-DD HH:mm:ss', name: 'dateFormats.general24H' },
       { id: 'MM/DD/YYYY hh:mm:ss A', name: 'dateFormats.us12H' },

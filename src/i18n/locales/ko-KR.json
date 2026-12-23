@@ -428,7 +428,6 @@
     "multipleAssociations": "연결된 \"{associations}\"이(가) 여러 개 있습니다."
   },
   "dateFormats": {
-    "crmDefault": "CRM 기본값(현재 형식 유지)",
     "general12H": "2024-01-15 02:30:45 PM - 일반 12시간",
     "general24H": "2024-01-15 14:30:45 - 일반 24시간",
     "us12H": "01/15/2024 02:30:45 PM - 미국 12시간",
