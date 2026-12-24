@@ -742,6 +742,20 @@ describe('custom-button auth, admin settings, and plugin handlers', () => {
     });
   });
 
+  it('logs out of UIF during factory reset without a legacy token', async () => {
+    vi.stubEnv('BULLHORN_UIF_ORIGIN', 'https://cae.example');
+    try {
+      const loaded = await loadButtonHandler('../../src/eventHandlers/rc-post-message-request/custom-button-click/auth/factoryResetButton.ts');
+      const platform = { name: 'bullhorn', auth: { type: 'oauth' } };
+      await loaded.handler.onEvent({ manifest: baseManifest(), platformName: platform.name, platform });
+      expect(loaded.authCore.unAuthorize).toHaveBeenCalledWith(expect.objectContaining({ platform }));
+      expect(loaded.userCore.updateSSCLToken).not.toHaveBeenCalled();
+      expect(loaded.platformService.clearPlatformInfo).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('resets CRM authorization state and records factory reset analytics', async () => {
     seedStorage({
       rcUnifiedCrmExtJwt: 'jwt-1',

@@ -14,7 +14,7 @@ import { getPlatformInfo } from '../../src/service/platformService.ts';
 import { getRcInfo, setRcAdditionalSubmission, showNotification } from '../../src/lib/util.ts';
 import { reset, identify, group, trackRcLogin, trackRcLogout } from '../../src/lib/analytics.ts';
 import { RcAPI } from '../../src/lib/rcAPI.ts';
-import { bullhornHeartbeat } from '../../src/misc/bullhorn.ts';
+import { bullhornHeartbeat, scheduleUifHeartbeat } from '../../src/misc/bullhorn.ts';
 import { loadModule } from '../helpers/loadModule';
 import { getWidgetPostMessages } from '../setup/widgetFrameMock';
 import { readStorage, seedStorage } from '../setup/storageHelpers';
@@ -112,6 +112,7 @@ vi.mock('../../src/lib/logUtil.ts', () => ({
 
 vi.mock('../../src/misc/bullhorn.ts', () => ({
   bullhornHeartbeat: vi.fn(),
+  scheduleUifHeartbeat: vi.fn(),
 }));
 
 vi.mock('../../src/lib/util.ts', () => ({
@@ -281,6 +282,29 @@ describe('rc-login-status-notify event handler', () => {
       accountId: 'account-1',
       extensionId: 'extension-1',
     });
+  });
+
+  it.each(['101', '102'])('restores only matching UIF sessions for owner %s', async owner => {
+    const origin = 'https://cae.example';
+    const platform = { name: 'bullhorn', auth: { type: 'oauth', oauth: {} } };
+    const info = { platformName: 'bullhorn' };
+    vi.stubEnv('BULLHORN_UIF_ORIGIN', origin);
+    vi.stubGlobal('navigator', { locks: { request: (_, run) => run() } });
+    try {
+      vi.mocked(getPlatformInfo).mockResolvedValue(info);
+      vi.mocked(getManifest).mockResolvedValue({ ...manifest(), platforms: { bullhorn: platform } });
+      localStorage.setItem('sdk-rc-widgetplatform', JSON.stringify({ owner_id: '101' }));
+      seedStorage({ 'platform-info': info, bullhornUifSession: { origin, owner, token: 'private', id: 'session' }, crmUserInfo: { name: 'Jane' } });
+      const handler = await loadLoginStatusHandler();
+      await handler.onEvent({ data: loggedInEventData() });
+      expect(authCore.setAuth).toHaveBeenCalledWith(owner === '101', owner === '101' ? 'Jane' : undefined);
+      expect(scheduleUifHeartbeat).toHaveBeenCalledWith(owner === '101' ? platform : undefined);
+      expect(userCore.updateSSCLToken).not.toHaveBeenCalled();
+      expect(!!readStorage().bullhornUifSession).toBe(owner === '101');
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 
   it('stores logged-in feature permissions and updates widget authorization status', async () => {

@@ -30,6 +30,16 @@ describe('service worker OAuth and click-to-X flows', () => {
     vi.mocked(chrome.notifications.create).mockClear();
   });
 
+  it('binds the UIF callback to its popup attempt and fixed redirect', async () => {
+    const { onMessage, onAlarm } = await loadServiceWorkerListeners();
+    const callbackUri = 'https://ringcentral.github.io/ringcentral-embeddable/redirect.html?code=abc&state=platform=bullhorn';
+    onMessage({ type: 'openThirdPartyAuthWindow', oAuthUri: 'https://auth.bullhornstaffing.com/oauth/authorize', uifAttempt: 'id' }, {}, vi.fn());
+    await vi.waitFor(() => expect(readStorage().loginWindowInfo?.uifAttempt).toBe('id'));
+    vi.mocked(chrome.tabs.query).mockResolvedValueOnce([{ url: callbackUri }]);
+    await onAlarm({ name: 'oauthCheck' });
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'oauthCallBack', platform: 'thirdParty', callbackUri, uifAttempt: 'id' });
+  });
+
   it('opens RingCentral OAuth windows and polls for redirect callback URLs', async () => {
     const { onMessage, onAlarm } = await loadServiceWorkerListeners();
     const sendResponse = vi.fn();

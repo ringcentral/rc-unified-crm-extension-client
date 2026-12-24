@@ -583,6 +583,25 @@ describe('popup runtime', () => {
     expect(runtime.logRecorder.logAction).not.toHaveBeenCalled();
   });
 
+  it('ignores legacy rotations while using CAE and sends no UIF credentials via Axios', async () => {
+    const runtime = await loadPopupRuntime();
+    vi.stubEnv('BULLHORN_UIF_ORIGIN', 'https://cae.example');
+    try {
+      seedStorage({ 'platform-info': { platformName: 'bullhorn' }, bullhornUifSession: { token: 'private' } });
+      const manifest = { serverUrl: 'https://server.example', platforms: { bullhorn: { auth: { type: 'oauth' } } } };
+      runtime.manifestService.getManifest.mockResolvedValue(manifest);
+      for (const url of ['https://server.example/records', 'https://third.example/records']) {
+        const config = await runtime.requestInterceptors[0].fulfilled({ url, headers: {} });
+        expect(config.headers.Authorization).toBeUndefined();
+        await runtime.responseInterceptors[0].fulfilled({ config, headers: { 'x-refreshed-jwt-token': 'late' }, data: {} });
+      }
+      expect(readStorage().rcUnifiedCrmExtJwt).toBe('stored-token');
+      expect(readStorage().bullhornUifSession.token).toBe('private');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('stores refreshed JWT tokens from successful responses and logs API responses', async () => {
     const runtime = await loadPopupRuntime();
     runtime.logRecorder.isRecordingLogs.mockResolvedValue(true);

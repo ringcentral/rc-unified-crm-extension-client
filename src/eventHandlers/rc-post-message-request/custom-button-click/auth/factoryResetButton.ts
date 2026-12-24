@@ -1,3 +1,4 @@
+import { uifOrigin } from '../../../../service/bullhornAuth';
 import userCore from '../../../../core/user';
 import authCore from '../../../../core/auth';
 import { trackFactoryReset } from '../../../../lib/analytics';
@@ -27,7 +28,9 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
   }, '*');
   window.postMessage({ type: 'rc-log-modal-loading-on' }, '*');
   const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as { rcUnifiedCrmExtJwt?: string };
-  if (rcUnifiedCrmExtJwt) {
+  if (uifOrigin(platformName ?? platform?.name, platform)) {
+    await authCore.unAuthorize({ serverUrl: manifest.serverUrl, platform });
+  } else if (rcUnifiedCrmExtJwt) {
     await userCore.updateSSCLToken({ serverUrl: manifest.serverUrl, platform, token: '' });
     await authCore.unAuthorize({ serverUrl: manifest.serverUrl, rcUnifiedCrmExtJwt });
     if (platform.useLicense) {

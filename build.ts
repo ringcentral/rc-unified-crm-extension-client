@@ -78,6 +78,7 @@ async function runBuild() {
         define: {
             'process.env.MIXPANEL_TOKEN': JSON.stringify(process.env?.MIXPANEL_TOKEN ?? ""),
             'process.env.MIXPANEL_RAW_IDS_ENABLED': JSON.stringify(process.env?.MIXPANEL_RAW_IDS_ENABLED ?? "true"),
+            'process.env.BULLHORN_UIF_ORIGIN': JSON.stringify(process.env.BULLHORN_UIF_ORIGIN ?? ''),
             'process.env.RC_CLIENT_ID': JSON.stringify(process.env?.RC_CLIENT_ID ?? "")
         },
         plugins: [

@@ -1,3 +1,4 @@
+import { uifOrigin } from '../../service/bullhornAuth';
 import userCore from '../../core/user';
 import authCore from '../../core/auth';
 import calldownPage from '../../components/calldownPage';
@@ -19,14 +20,16 @@ function getWidgetFrameWindow(): Window {
 
 export async function onEvent({ data, manifest, platformInfo, platformName, platform }: EventOptions): Promise<void> {
   const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as { rcUnifiedCrmExtJwt?: string };
-  await chrome.storage.local.set({ crmAuthed: !!rcUnifiedCrmExtJwt });
-  if (!rcUnifiedCrmExtJwt) {
+  const uif = uifOrigin(platformName, platform);
+  const connected = uif ? await authCore.syncCrmAuthedFromStorage() : !!rcUnifiedCrmExtJwt;
+  if (!uif) await chrome.storage.local.set({ crmAuthed: connected });
+  if (!connected) {
     await authCore.onUserClickConnectButton({ platform, platformName, manifest, hostname: platformInfo?.hostname });
   }
   else {
     window.postMessage({ type: 'rc-log-modal-loading-on' }, '*');
-    await userCore.updateSSCLToken({ serverUrl: manifest.serverUrl, platform, token: '' });
-    await authCore.unAuthorize({ serverUrl: manifest.serverUrl, rcUnifiedCrmExtJwt });
+    if (!uif) await userCore.updateSSCLToken({ serverUrl: manifest.serverUrl, platform, token: '' });
+    await authCore.unAuthorize({ serverUrl: manifest.serverUrl, rcUnifiedCrmExtJwt, ...(uif ? { platform } : {}) });
 
     // Clear call back page after CRM disconnect
     const { userSettings } = await chrome.storage.local.get('userSettings') as { userSettings: UnknownRecord };
@@ -40,7 +43,7 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
       }, '*');
     }
 
-    if (platform.useLicense) {
+    if (!uif && platform.useLicense) {
       await authCore.refreshLicenseStatus({ serverUrl: manifest.serverUrl });
     }
     window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');

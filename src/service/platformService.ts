@@ -26,6 +26,8 @@ export async function clearPlatformInfo(): Promise<void> {
   sessionPlatformInfo = null;
   await chrome.storage.local.remove('serverSideLoggingToken');
   await chrome.storage.local.remove('isAdmin');
+  await chrome.storage.local.remove('bullhornUifSession');
+  await chrome.storage.local.remove('crmUserInfo');
   await chrome.storage.local.remove('crmAuthed');
   await chrome.storage.local.remove('platform-info');
   await chrome.storage.local.remove('noCrmChosen');

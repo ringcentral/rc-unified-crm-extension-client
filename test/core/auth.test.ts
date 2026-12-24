@@ -93,6 +93,7 @@ vi.mock('../../src/components/pluginConfigurePage.ts', () => ({
 
 vi.mock('../../src/misc/bullhorn.ts', () => ({
   tryConnectToBullhorn: vi.fn(),
+  scheduleUifHeartbeat: vi.fn(),
 }));
 
 vi.mock('../../src/i18n/index.ts', () => ({
@@ -1350,6 +1351,91 @@ describe('auth core', () => {
     });
     expect(recordCrmAuthorization).not.toHaveBeenCalled();
     expect(readStorage().rcUnifiedCrmExtJwt).toBeUndefined();
+  });
+
+  describe('Bullhorn CAE', () => {
+    const origin = 'https://cae.example';
+    const platform = { name: 'bullhorn', auth: { type: 'oauth', oauth: { clientId: 'client' } } };
+    const callbackUri = 'https://ringcentral.github.io/ringcentral-embeddable/redirect.html?code=a%2Bb%26c%3D%25&state=platform%3Dbullhorn';
+    const username = 'a+b&d@example.com';
+    const args = { callbackUri, uifAttempt: 'attempt', serverUrl: 'https://legacy.example', useLicense: true };
+    const pending = {
+      origin, owner: 'extension-1', id: 'attempt', username,
+      tokenUrl: 'https://auth-east.bullhornstaffing.com/oauth/token', apiUrl: 'https://rest.bullhornstaffing.com/rest-services',
+    };
+    const http = vi.fn();
+    beforeEach(() => {
+      vi.stubEnv('BULLHORN_UIF_ORIGIN', origin);
+      vi.stubGlobal('fetch', http.mockReset());
+      vi.stubGlobal('navigator', { locks: { request: (_, run) => run() } });
+      localStorage.setItem('sdk-rc-widgetplatform', JSON.stringify({ owner_id: pending.owner }));
+      seedStorage({
+        'platform-info': { platformName: 'bullhorn', hostname: 'bh.example' },
+        bullhornUifSession: pending, crm_extension_bullhornUsername: username,
+        crm_extension_bullhorn_user_urls: { restUrl: pending.apiUrl },
+      });
+      vi.mocked(getManifest).mockResolvedValue({ serverUrl: args.serverUrl, platforms: { bullhorn: platform } });
+    });
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    });
+
+    it('sends the complete callback and RC identity only to CAE and stores the isolated session before widget notification', async () => {
+      http.mockResolvedValue(Response.json({ successful: true, jwtToken: 'private', name: 'Jane' }));
+      const auth = await loadAuthCore();
+      const post = vi.spyOn(getWidgetFrameWindow(), 'postMessage').mockImplementation(() => {
+        expect(readStorage()).toMatchObject({ bullhornUifSession: { token: 'private' }, crmAuthed: true, crmUserInfo: { name: 'Jane' } });
+      });
+      expect(await auth.onAuthCallback(args)).toEqual({ uif: true });
+      expect(post).toHaveBeenCalled();
+      const [url, config] = http.mock.calls[0];
+      expect(url.split('?')[0]).toBe(origin + '/oauth-callback');
+      expect(Object.fromEntries(new URL(url).searchParams)).toEqual({
+        callbackUri, username, tokenUrl: pending.tokenUrl, apiUrl: pending.apiUrl,
+        hostname: 'bh.example', rcAccountId: 'account-1', rcExtensionId: 'extension-1',
+      });
+      expect(config).toMatchObject({ method: 'GET', redirect: 'error', credentials: 'omit' });
+      expect(config.headers).toEqual({ 'X-RC-Access-Token': 'rc-access-token' });
+      expect(readStorage().rcUnifiedCrmExtJwt).toBeUndefined();
+      expect(recordCrmAuthorization).not.toHaveBeenCalled();
+      expect(axios.get).not.toHaveBeenCalled();
+      expect(await auth.syncCrmAuthedFromStorage()).toBe(true);
+      await expect(auth.onAuthCallback(args)).rejects.toThrow();
+      expect(http).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([{ successful: false, jwtToken: 'bad' }, { successful: true, jwtToken: ' ' }, { error: 'RC mismatch' }])('rejects failed exchanges %o', async data => {
+      http.mockResolvedValue(Response.json(data, { status: data.error ? 403 : 200 }));
+      const auth = await loadAuthCore();
+      expect(await auth.onAuthCallback(args)).toBeUndefined();
+      expect(readStorage().bullhornUifSession).toBeUndefined();
+      expect(showNotification).toHaveBeenCalled();
+    });
+
+    it.each(['', 'http://cae.example', 'https://cae.example/path', 'https://other.example'])('never replays a callback after switching to %s', async value => {
+      vi.stubEnv('BULLHORN_UIF_ORIGIN', value);
+      const auth = await loadAuthCore();
+      await expect(auth.onAuthCallback(args)).rejects.toThrow();
+      expect(await auth.syncCrmAuthedFromStorage()).toBe(false);
+      expect(readStorage().bullhornUifSession).toBeUndefined();
+      expect(http).not.toHaveBeenCalled();
+      expect(axios.get).not.toHaveBeenCalled();
+    });
+
+    it.each(['success', 'warning', 'wrapped', 'network'])('clears local state and handles %s logout', async kind => {
+      seedStorage({ bullhornUifSession: { ...pending, token: 'private' }, crmAuthed: true, crmUserInfo: { name: 'Jane' } });
+      const message = { messageType: kind, message: 'Logout result', ttl: 5000 };
+      if (kind === 'network') http.mockRejectedValue(new Error());
+      else http.mockResolvedValue(Response.json(kind === 'wrapped' ? { returnMessage: message } : message));
+      const auth = await loadAuthCore();
+      await auth.unAuthorize({ platform, serverUrl: args.serverUrl });
+      expect(http).toHaveBeenCalledWith(origin + '/unAuthorize', expect.objectContaining({
+        method: 'POST', headers: { Authorization: 'Bearer private' },
+      }));
+      if (kind !== 'network') expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ level: kind, message: message.message, ttl: 5000 }));
+      expect(Object.keys(readStorage())).toEqual(['platform-info']);
+    });
   });
 
   it('handles Bullhorn OAuth callbacks with Bullhorn token and API URLs', async () => {

@@ -10,7 +10,8 @@ import embeddableServices from '../service/embeddableServices';
 import authPage from '../components/authPage';
 import managedOAuthSetupPage from '../components/managedOAuthSetupPage';
 import managedOAuthMissingPage from '../components/managedOAuthMissingPage';
-import { tryConnectToBullhorn } from '../misc/bullhorn';
+import { finishUif, resetUif, restoreUif, uifOrigin, logoutUif } from '../service/bullhornAuth';
+import { tryConnectToBullhorn, scheduleUifHeartbeat } from '../misc/bullhorn';
 import { t } from '../i18n';
 import { getMergedPluginConfigFromFormData, getPluginConfigurePageRender } from '../components/pluginConfigurePage';
 import pluginService from '../service/pluginService';
@@ -346,11 +347,11 @@ function parseAuthCallbackState(callbackUri: string): any {
     }
 }
 
-async function onAuthCallback({ serverUrl, callbackUri, useLicense }: UnknownRecord): Promise<any> {
+async function onAuthCallback({ serverUrl, callbackUri, useLicense, uifAttempt }: UnknownRecord): Promise<any> {
     // Case: from plugin
     // state is JSON for plugin callbacks, but a query string (e.g. "platform=clio") for CRM connectors
     const stateData = parseAuthCallbackState(callbackUri);
-    if (stateData?.from === 'plugin' && stateData?.redirectTo) {
+    if (!uifAttempt && stateData?.from === 'plugin' && stateData?.redirectTo) {
         let pluginForm: UnknownRecord = {};
         let connectionTracked = false;
         try {
@@ -392,13 +393,23 @@ async function onAuthCallback({ serverUrl, callbackUri, useLicense }: UnknownRec
         return;
     }
     // Case: connectors
+    const platformInfo = await chromeStorageLocal.get('platform-info');
+    const { hostname, platformName } = platformInfo['platform-info'];
+    const manifest = await getManifest();
+    const platform = manifest.platforms[platformName];
+    const origin = uifOrigin(platformName, platform);
+    if (origin || uifAttempt) {
+        if (await finishUif(origin, uifAttempt, callbackUri, hostname)) {
+            const { crmUserInfo } = await chromeStorageLocal.get('crmUserInfo');
+            setAuth(true, crmUserInfo.name);
+            scheduleUifHeartbeat(platform);
+            return { uif: true };
+        }
+        return;
+    }
     const extId = JSON.parse(localStorage.getItem('sdk-rc-widgetplatform')).owner_id;
     const indexDB = await openDB(`rc-widget-storage-${extId}`, 2);
     const rcInfo = await indexDB.get('keyvaluepairs', 'dataFetcherV2-storageData');
-    const platformInfo = await chromeStorageLocal.get('platform-info');
-    const hostname = platformInfo['platform-info'].hostname;
-    const manifest = await getManifest();
-    const platform = manifest.platforms[platformInfo['platform-info'].platformName];
     const proxyId = platform.proxyId ? platform.proxyId : '';
     let params;
     // Unique: Bullhorn
@@ -461,6 +472,7 @@ async function onAuthCallback({ serverUrl, callbackUri, useLicense }: UnknownRec
 async function clearLocalCrmAuthState(): Promise<boolean> {
     const { rcUnifiedCrmExtJwt } = await chromeStorageLocal.get('rcUnifiedCrmExtJwt');
     const hadJwt = !!rcUnifiedCrmExtJwt;
+    await resetUif();
     const platformInfo = await chromeStorageLocal.get('platform-info');
     const platformName = platformInfo['platform-info']?.platformName;
     if (platformName === 'bullhorn') {
@@ -470,12 +482,15 @@ async function clearLocalCrmAuthState(): Promise<boolean> {
     await chrome.storage.local.remove('rcUnifiedCrmExtJwt');
     await chrome.storage.local.remove('serverSideLoggingToken');
     await chrome.storage.local.remove('isAdmin');
+    if (platformName === 'bullhorn') await chrome.storage.local.remove('crmUserInfo');
     await chrome.storage.local.remove('crmAuthed');
     setAuth(false);
     return hadJwt;
 }
 
 async function syncCrmAuthedFromStorage(): Promise<boolean> {
+    const uif = await restoreUif();
+    if (uif !== null) return uif;
     const { rcUnifiedCrmExtJwt, crmAuthed } = await chromeStorageLocal.get(['rcUnifiedCrmExtJwt', 'crmAuthed']);
     const isAuthed = !!rcUnifiedCrmExtJwt;
     if (isAuthed !== !!crmAuthed) {
@@ -484,11 +499,20 @@ async function syncCrmAuthedFromStorage(): Promise<boolean> {
     return isAuthed;
 }
 
-async function unAuthorize({ serverUrl, isShowNotification = true }: UnknownRecord): Promise<any> {
+async function unAuthorize({ serverUrl, isShowNotification = true, platform }: UnknownRecord): Promise<any> {
+    const origin = uifOrigin(platform?.name ?? '', platform);
+    if (origin) {
+        scheduleUifHeartbeat();
+        await logoutUif(origin, isShowNotification);
+        setAuth(false);
+        trackCrmLogout();
+        return;
+    }
     try {
         const res = await axios.post(`${serverUrl}/unAuthorize`);
         if (isShowNotification) {
-            showNotification({ level: res.data.returnMessage?.messageType ?? 'success', message: res.data.returnMessage?.message ?? t('notifications.success.unauthorized'), ttl: res.data.returnMessage?.ttl ?? 3000 });
+            const message = res.data.returnMessage ?? res.data;
+            showNotification({ level: message.messageType ?? 'success', message: message.message ?? t('notifications.success.unauthorized'), ttl: message.ttl ?? 3000 });
         }
         trackCrmLogout()
     }
@@ -499,12 +523,11 @@ async function unAuthorize({ serverUrl, isShowNotification = true }: UnknownReco
 }
 
 async function checkAuth(): Promise<boolean> {
-    const { rcUnifiedCrmExtJwt } = await chromeStorageLocal.get('rcUnifiedCrmExtJwt');
-    // get crm user info
+    const connected = await syncCrmAuthedFromStorage();
     const { crmUserInfo } = (await chromeStorageLocal.get({ crmUserInfo: null }));
     const { isAdmin } = (await chromeStorageLocal.get({ isAdmin: null }));
-    setAuth(!!rcUnifiedCrmExtJwt, crmUserInfo?.name, isAdmin);
-    return !!rcUnifiedCrmExtJwt;
+    setAuth(connected, crmUserInfo?.name, isAdmin);
+    return connected;
 }
 
 function setAuth(auth: boolean, accountName?: string, isAdmin = false): void {

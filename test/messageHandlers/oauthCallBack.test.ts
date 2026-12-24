@@ -183,6 +183,16 @@ describe('oauthCallBack message handler', () => {
     expect(userCore.refreshUserSettings).toHaveBeenCalledWith({});
   });
 
+  it('does not pass UIF authorization to legacy services', async () => {
+    vi.mocked(authCore.onAuthCallback).mockResolvedValueOnce({ uif: true });
+    const sendResponse = vi.fn();
+    const handler = await loadOauthCallbackHandler();
+    await handler.onMessage({ request: { platform: 'thirdParty', uifAttempt: 'attempt' }, sendResponse });
+    expect(sendResponse).toHaveBeenCalledWith({ result: 'ok' });
+    expect(userCore.updateSSCLToken).not.toHaveBeenCalled();
+    expect(adminCore.refreshAdminSettings).not.toHaveBeenCalled();
+  });
+
   it('reports an error and skips CRM state updates when third-party callback returns no token', async () => {
     vi.mocked(authCore.onAuthCallback).mockResolvedValueOnce(null);
     const sendResponse = vi.fn();

@@ -5,7 +5,7 @@ import adminCore from '../../src/core/admin.ts';
 import embeddableServices from '../../src/service/embeddableServices.ts';
 import reportPage from '../../src/components/reportPage/reportPage.ts';
 import calldownPage from '../../src/components/calldownPage.ts';
-import { getRcAccessToken, refreshRCToken } from '../../src/lib/util.ts';
+import { getRcAccessToken, refreshRCToken, responseMessage } from '../../src/lib/util.ts';
 import { loadModule } from '../helpers/loadModule';
 import { getWidgetFrameWindow, getWidgetPostMessages } from '../setup/widgetFrameMock';
 import { readStorage, seedStorage } from '../setup/storageHelpers';
@@ -27,8 +27,17 @@ vi.mock('axios', () => ({
 
 vi.mock('../../src/lib/util.ts', () => ({
   getRcAccessToken: vi.fn(() => 'rc-access-token'),
+  showNotification: vi.fn(),
+  responseMessage: vi.fn(),
   refreshRCToken: vi.fn(async () => {}),
 }));
+
+vi.mock('../../src/i18n/index.ts', () => ({
+  default: { AUTO_LOCALE: 'auto', normalizeLocaleCode: String, applyLocaleCode: vi.fn() },
+}));
+vi.mock('../../src/lib/embeddableLocale.ts', () => ({ syncLocaleToEmbeddableWhenReady: vi.fn() }));
+vi.mock('../../src/components/appointmentsPage/appointmentsPage.ts', () => ({ default: {} }));
+vi.mock('../../src/components/admin/adminPage.ts', () => ({ default: {} }));
 
 vi.mock('../../src/lib/rcAPI.ts', () => ({
   RcAPI: rcApiMocks.RcAPI,
@@ -108,6 +117,30 @@ describe('user service behavior', () => {
     rcApiMocks.instance.getRcSMSLog.mockReset();
     vi.mocked(getRcAccessToken).mockClear();
     vi.mocked(refreshRCToken).mockClear();
+  });
+
+  it('applies local preferences and acknowledges the widget without legacy settings access after UIF login', async () => {
+    vi.stubEnv('BULLHORN_UIF_ORIGIN', 'https://cae.example');
+    try {
+      const manifest = { serverUrl: 'https://server.example', platforms: { bullhorn: { auth: { type: 'oauth' } } } };
+      vi.mocked(getManifest).mockResolvedValue(manifest);
+      vi.mocked(getPlatformInfo).mockResolvedValue({ platformName: 'bullhorn' });
+      seedStorage({ crmAuthed: true, bullhornUifSession: { token: 'uif-token' } });
+      vi.resetModules();
+      const handler = await loadModule('../../src/eventHandlers/rc-post-message-request/settings.ts');
+      const setting = { id: 'developerMode', value: true };
+      await handler.onEvent({
+        manifest,
+        platformName: 'bullhorn',
+        data: { requestId: 'local', body: { setting, settings: [setting, { id: 'language', value: 'fr-FR' }] } },
+      });
+      expect(axios.get).not.toHaveBeenCalled();
+      expect(axios.post).not.toHaveBeenCalled();
+      expect(readStorage()).toMatchObject({ developerMode: true, languageOverride: 'fr-FR', crmAuthed: true });
+      expect(responseMessage).toHaveBeenCalledWith('local', { data: 'ok' });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('returns null for user report stats until both custom dates are available', async () => {

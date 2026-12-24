@@ -342,7 +342,6 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     return;
   }
   const loginWindowUrl = tabs[0].url;
-  console.log('loginWindowUrl', loginWindowUrl);
   const expectedRedirectUri = loginWindowInfo.redirectUri
     ?? (loginWindowInfo.platform === 'rc' ? getRcOAuthRedirectUri() : await getOAuthRedirectUri());
   if (typeof loginWindowUrl !== 'string' || loginWindowUrl.indexOf(expectedRedirectUri) !== 0) {
@@ -350,10 +349,10 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     return;
   }
 
-  console.log('login success', loginWindowUrl);
   chrome.runtime.sendMessage({
     type: 'oauthCallBack',
     platform: loginWindowInfo.platform,
+    ...(loginWindowInfo.uifAttempt ? { uifAttempt: loginWindowInfo.uifAttempt } : {}),
     callbackUri: loginWindowUrl
   });
   await clearOAuthLoginWindow(loginWindowInfo, { closeWindow: true });
@@ -379,7 +378,7 @@ async function rcOAuthWindowHandler(request) {
 }
 
 async function thirdPartyOAuthWindowHandler(request) {
-  const oauthRedirectUri = await getOAuthRedirectUri();
+  const oauthRedirectUri = request.uifAttempt ? 'https://ringcentral.github.io/ringcentral-embeddable/redirect.html' : await getOAuthRedirectUri();
   const loginWindow = await chrome.windows.create({
     url: request.oAuthUri,
     type: 'popup',
@@ -389,6 +388,7 @@ async function thirdPartyOAuthWindowHandler(request) {
   await chrome.storage.local.set({
     loginWindowInfo: {
       platform: 'thirdParty',
+      ...(request.uifAttempt ? { uifAttempt: request.uifAttempt } : {}),
       id: loginWindow.id,
       redirectUri: oauthRedirectUri,
       deadline: Date.now() + THIRD_PARTY_OAUTH_TIMEOUT_MS

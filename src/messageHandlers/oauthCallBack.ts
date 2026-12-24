@@ -1,3 +1,4 @@
+import { showNotification } from '../lib/util';
 import authCore from '../core/auth';
 import userCore from '../core/user';
 import adminCore from '../core/admin';
@@ -29,15 +30,28 @@ export async function onMessage({ request, sendResponse }: MessageHandlerOptions
       break;
     case 'thirdParty': {
       window.postMessage({ type: 'rc-log-modal-loading-on' }, '*');
-      const manifest = await getManifest() as UnknownRecord;
-      const platformInfo = await getPlatformInfo() as UnknownRecord | null | undefined;
-      const platform = manifest?.platforms[platformInfo?.platformName ?? ''];
-      const returnedToken = await authCore.onAuthCallback({ serverUrl: manifest.serverUrl, callbackUri: request.callbackUri, useLicense: platform.useLicense });
-      window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
+      let manifest: UnknownRecord;
+      let platformInfo: UnknownRecord;
+      let platform: UnknownRecord;
+      let returnedToken;
+      try {
+        manifest = await getManifest() as UnknownRecord;
+        platformInfo = await getPlatformInfo();
+        platform = manifest?.platforms[platformInfo?.platformName ?? ''];
+        returnedToken = await authCore.onAuthCallback({
+          serverUrl: manifest.serverUrl, callbackUri: request.callbackUri, useLicense: platform?.useLicense,
+          ...(request.uifAttempt ? { uifAttempt: request.uifAttempt } : {}),
+        });
+      } catch {
+        showNotification({ level: 'warning', message: 'Authorization failed. Please connect again.' });
+      } finally {
+        window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
+      }
       if (!returnedToken) {
         sendResponse({ result: 'error' });
-        break;
+        return;
       }
+      if (returnedToken.uif) break;
       try {
         await userCore.updateSSCLToken({ serverUrl: manifest.serverUrl, platform, token: returnedToken });
       }

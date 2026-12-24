@@ -32,7 +32,10 @@ async function loadBullhorn(overrides: Record<string, any> = {}) {
   vi.doMock('../../src/service/embeddableServices.ts', () => embeddableServices);
 
   const manifestService = {
-    getManifest: vi.fn(async () => ({ serverUrl: 'https://server.example' })),
+    getManifest: vi.fn(async () => ({
+      serverUrl: 'https://server.example',
+      platforms: { bullhorn: { name: 'bullhorn', auth: { type: 'oauth' } } },
+    })),
     ...overrides.manifestService,
   };
   vi.doMock('../../src/service/manifestService.ts', () => manifestService);
@@ -71,6 +74,86 @@ const platform = {
 };
 
 describe('bullhorn helpers', () => {
+  describe('UIF heartbeat', () => {
+    const origin = 'https://cae.example';
+    const session = { id: 'session', origin, owner: '101', token: 'jwt' };
+    const active = { ...platform, auth: { ...platform.auth, type: 'oauth' } };
+    const http = vi.fn();
+    beforeEach(() => {
+      vi.stubEnv('BULLHORN_UIF_ORIGIN', origin);
+      vi.stubGlobal('navigator', { locks: { request: (_, run) => run() } });
+      vi.stubGlobal('fetch', http.mockReset());
+      localStorage.setItem('sdk-rc-widgetplatform', JSON.stringify({ owner_id: '101' }));
+      seedStorage({
+        'platform-info': { platformName: 'bullhorn' },
+        bullhornUifSession: session, crmAuthed: true, crm_extension_bullhornUsername: 'Jane',
+        crm_extension_bullhorn_user_urls: {
+          oauthUrl: 'https://auth-east.bullhornstaffing.com/oauth', restUrl: 'https://rest.bullhornstaffing.com/rest-services',
+        },
+      });
+    });
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    });
+
+    it('checks immediately, rotates only on success and keeps the connection on 503', async () => {
+      vi.useFakeTimers();
+      http.mockResolvedValueOnce(Response.json({ successful: true }, { headers: { 'X-Refreshed-Jwt-Token': 'next' } }))
+        .mockResolvedValueOnce(new Response('', { status: 503 }))
+        .mockRejectedValueOnce(new Error());
+      const { bullhorn } = await loadBullhorn();
+      bullhorn.scheduleUifHeartbeat(active);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(http).toHaveBeenCalledWith(origin + '/authValidation', expect.objectContaining({ headers: { Authorization: 'Bearer jwt' } }));
+      await vi.advanceTimersByTimeAsync(3600000);
+      expect(http).toHaveBeenCalledTimes(3);
+      expect(http.mock.calls[1][1].headers).toEqual({ Authorization: 'Bearer next' });
+      expect(readStorage().bullhornUifSession.token).toBe('next');
+      expect(readStorage().rcUnifiedCrmExtJwt).toBeUndefined();
+      bullhorn.scheduleUifHeartbeat();
+    });
+
+    it.each([200, 400, 401])('disconnects on %i and opens at most one automatic window per hour', async status => {
+      http.mockImplementation(async () => Response.json({ successful: false }, { status, headers: { 'x-refreshed-jwt-token': 'bad' } }));
+      const { bullhorn } = await loadBullhorn();
+      await bullhorn.bullhornHeartbeat({ platform: active });
+      expect(readStorage().bullhornUifSession.token).toBeUndefined();
+      expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+        uifAttempt: expect.any(String), oAuthUri: expect.stringContaining('state=platform=bullhorn'),
+      }));
+      seedStorage({ bullhornUifSession: session, crmAuthed: true });
+      await bullhorn.bullhornHeartbeat({ platform: active });
+      expect(readStorage().crmAuthed).toBeUndefined();
+      expect(chrome.runtime.sendMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores a validation failure after switching to managed OAuth', async () => {
+      const { bullhorn, manifestService } = await loadBullhorn();
+      http.mockImplementation(async () => {
+        manifestService.getManifest.mockResolvedValue({
+          platforms: { bullhorn: { auth: { type: 'oauth', oauth: { adminManaged: { enabled: true } } } } },
+        });
+        return Response.json({ successful: false });
+      });
+      await bullhorn.bullhornHeartbeat({ platform: active });
+      expect(http).toHaveBeenCalledTimes(1);
+      expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('ignores a late refresh after logout', async () => {
+      const { bullhorn } = await loadBullhorn();
+      http.mockImplementation(async () => {
+        await chrome.storage.local.remove(['bullhornUifSession', 'crmAuthed']);
+        return Response.json({ successful: true }, { headers: { 'x-refreshed-jwt-token': 'late' } });
+      });
+      await bullhorn.bullhornHeartbeat({ platform: active });
+      expect(readStorage().bullhornUifSession).toBeUndefined();
+      expect(readStorage().crmAuthed).toBeUndefined();
+    });
+  });
+
   it('opens Bullhorn OAuth using cached login URLs', async () => {
     seedStorage({
       crm_extension_bullhorn_user_urls: {
@@ -110,7 +193,7 @@ describe('bullhorn helpers', () => {
       level: 'warning',
       message: 'Login failure. If you already have Bullhorn page open, please refresh Bullhorn page and try again.',
     }));
-    expect(axios.get).toHaveBeenCalledWith('https://rest.bullhornstaffing.com/rest-services/loginInfo?username=jane@example.test');
+    expect(axios.get).toHaveBeenCalledWith('https://rest.bullhornstaffing.com/rest-services/loginInfo?username=jane%40example.test');
     expect(readStorage().crm_extension_bullhorn_user_urls).toEqual({
       oauthUrl: 'https://auth.bullhorn.example',
     });

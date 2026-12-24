@@ -1,4 +1,5 @@
 import userCoreBase from '../core/user';
+import { uifOrigin } from './bullhornAuth';
 import authCore from '../core/auth';
 import { getPlatformInfo } from './platformService';
 import { getManifest as getManifestBase } from './manifestService';
@@ -538,7 +539,7 @@ async function getServiceManifest() {
         ]
     }
 
-    if (platform.useLicense) {
+    if (platform.useLicense && !uifOrigin(platformInfo.platformName, platform)) {
         const licenseStatusResponse = await authCore.getLicenseStatus({ serverUrl: manifest.serverUrl });
         services.licenseStatus = `License: ${licenseStatusResponse.licenseStatus}`;
         services.licenseStatusColor = licenseStatusResponse.licenseStatusColor;

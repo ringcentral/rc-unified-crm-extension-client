@@ -1,3 +1,4 @@
+import { beginUif, uifOrigin, disconnectIfUifInvalid } from '../service/bullhornAuth';
 import axios from 'axios';
 import { showNotification } from '../lib/util';
 import { trackCrmAuthFail } from '../lib/analytics';
@@ -22,8 +23,10 @@ function isHeartbeatAuthError(error: UnknownRecord): boolean {
 }
 
 async function disconnectAfterFailedHeartbeat({ platform, reason }: UnknownRecord): Promise<void> {
-    await chrome.storage.local.remove('rcUnifiedCrmExtJwt');
-    await chrome.storage.local.remove('crmAuthed');
+    if (!uifOrigin(platform.name, platform)) {
+        await chrome.storage.local.remove('rcUnifiedCrmExtJwt');
+        await chrome.storage.local.remove('crmAuthed');
+    }
 
     // Clear call back page after CRM disconnect
     try {
@@ -93,6 +96,14 @@ async function disconnectAfterFailedHeartbeat({ platform, reason }: UnknownRecor
 // Runs every 30 minutes while the extension is open. A failed check disconnects Bullhorn, so later
 // checks find no JWT and stop there instead of failing, tracking and reopening sign-in every time.
 async function bullhornHeartbeat({ platform }: UnknownRecord): Promise<void> {
+    const origin = uifOrigin(platform.name, platform);
+    if (origin) {
+        if (await disconnectIfUifInvalid(origin)) {
+            scheduleUifHeartbeat();
+            await disconnectAfterFailedHeartbeat({ platform, reason: 'heartbeat_invalid' });
+        }
+        return;
+    }
     const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get({ rcUnifiedCrmExtJwt: null }) as UnknownRecord;
     if (!rcUnifiedCrmExtJwt) {
         console.log('skipping bullhorn heartbeat: Bullhorn is not connected');
@@ -120,17 +131,9 @@ async function bullhornHeartbeat({ platform }: UnknownRecord): Promise<void> {
 }
 
 async function tryConnectToBullhorn({ platform }: UnknownRecord): Promise<void> {
-    let authUri = null;
+    const origin = uifOrigin(platform.name, platform);
     let { crm_extension_bullhorn_user_urls } = await chrome.storage.local.get({ crm_extension_bullhorn_user_urls: null }) as UnknownRecord;
-    if (crm_extension_bullhorn_user_urls?.oauthUrl) {
-        authUri = `${crm_extension_bullhorn_user_urls.oauthUrl}/authorize?` +
-            `response_type=code` +
-            `&action=Login` +
-            `&client_id=${platform.auth.oauth.clientId}` +
-            `&state=platform=${platform.name}` +
-            '&redirect_uri=https://ringcentral.github.io/ringcentral-embeddable/redirect.html';
-    }
-    else {
+    if (!crm_extension_bullhorn_user_urls?.oauthUrl) {
         const { crm_extension_bullhornUsername } = await chrome.storage.local.get({ crm_extension_bullhornUsername: null });
         showNotification({
             level: 'warning',
@@ -149,25 +152,38 @@ async function tryConnectToBullhorn({ platform }: UnknownRecord): Promise<void> 
             ],
             ttl: 30000
         });
-        const { data: crm_extension_bullhorn_user_urls } = await axios.get(`https://rest.bullhornstaffing.com/rest-services/loginInfo?username=${crm_extension_bullhornUsername}`) as { data: UnknownRecord };
+        if (origin && !crm_extension_bullhornUsername) return;
+        const { data } = await axios.get(`https://rest.bullhornstaffing.com/rest-services/loginInfo?username=${encodeURIComponent(String(crm_extension_bullhornUsername))}`);
+        crm_extension_bullhorn_user_urls = data;
         await chrome.storage.local.set({ crm_extension_bullhorn_user_urls });
-        if (crm_extension_bullhorn_user_urls?.oauthUrl) {
-            authUri = `${crm_extension_bullhorn_user_urls.oauthUrl}/authorize?` +
-                `response_type=code` +
-                `&action=Login` +
-                `&client_id=${platform.auth.oauth.clientId}` +
-                `&state=platform=${platform.name}` +
-                '&redirect_uri=https://ringcentral.github.io/ringcentral-embeddable/redirect.html';
-        }
     }
+    if (!crm_extension_bullhorn_user_urls?.oauthUrl) return;
+    const { oauthUrl, restUrl } = crm_extension_bullhorn_user_urls;
+    const uifAttempt = origin && await beginUif(origin, oauthUrl, restUrl);
+    if (origin && !uifAttempt) return;
     chrome.runtime.sendMessage({
         type: 'openThirdPartyAuthWindow',
-        oAuthUri: authUri
+        ...(uifAttempt ? { uifAttempt } : {}),
+        oAuthUri: `${oauthUrl}/authorize?response_type=code&action=Login` +
+            `&client_id=${encodeURIComponent(platform.auth.oauth.clientId)}` +
+            '&state=platform=bullhorn' +
+            '&redirect_uri=https://ringcentral.github.io/ringcentral-embeddable/redirect.html'
     });
+}
+
+let timer: ReturnType<typeof setInterval>;
+
+export function scheduleUifHeartbeat(platform?: UnknownRecord) {
+    clearInterval(timer);
+    if (platform) {
+        void bullhornHeartbeat({ platform });
+        timer = setInterval(() => void bullhornHeartbeat({ platform }), 1800000);
+    }
 }
 
 export { bullhornHeartbeat, tryConnectToBullhorn };
 export default {
+    scheduleUifHeartbeat,
     bullhornHeartbeat,
     tryConnectToBullhorn,
 };

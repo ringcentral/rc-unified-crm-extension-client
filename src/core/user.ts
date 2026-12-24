@@ -3,6 +3,7 @@ import moment from 'moment';
 import { getRcAccessToken, refreshRCToken } from '../lib/util';
 import { getManifest as getManifestBase } from '../service/manifestService';
 import { getPlatformInfo } from '../service/platformService';
+import { uifOrigin } from '../service/bullhornAuth';
 import adminCore from './admin';
 import embeddableServices from '../service/embeddableServices';
 import reportPage from '../components/reportPage/reportPage';
@@ -144,10 +145,14 @@ async function refreshUserSettings({ changedSettings, settingKeysToRemove = [], 
     if (!crmAuthed) {
         return;
     }
-    const rcAccessToken = getRcAccessToken();
     const manifest = await getManifest();
     const platformInfo = await getPlatformInfo();
     const platformName = platformInfo?.platformName ?? '';
+    // UIF authentication grants no access to legacy settings. The caller still applies local preferences.
+    if (uifOrigin(platformName, manifest?.platforms?.[platformName])) {
+        return;
+    }
+    const rcAccessToken = getRcAccessToken();
     const appointmentsSupported = !!manifest?.platforms?.[platformName]?.page?.appointment?.supported;
     let userSettings = await getUserSettingsOnline({ serverUrl: manifest.serverUrl, rcAccessToken });
     // TODO: Remove this mirroring once all UI/logic reads `overridingNumberFormat` directly and we no longer

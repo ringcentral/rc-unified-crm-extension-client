@@ -1,6 +1,7 @@
 import { checkC2DCollision, showNotification } from './lib/util';
 import { setAuthor } from './lib/analytics';
 import axios from 'axios';
+import { selectedUif } from './service/bullhornAuth';
 import authCore from './core/auth';
 import apiErrorHandler from './lib/apiErrorHandler';
 import embeddableServices from './service/embeddableServices';
@@ -200,7 +201,7 @@ function isRequestToManifestServer(config: UnknownRecord, manifestServerUrl: unk
 
 async function persistRefreshedJwtToken(headers, requestConfig?) {
   const refreshedToken = headers?.['x-refreshed-jwt-token'] || headers?.['X-Refreshed-Jwt-Token'];
-  if (refreshedToken) {
+  if (refreshedToken && !await selectedUif()) {
     const previousToken = getBearerToken(requestConfig?.headers)
       || extractJwtTokenFromUrl(requestConfig?.url, requestConfig?.baseURL).jwtToken
       || extractJwtTokenFromParams(requestConfig?.params).jwtToken;
@@ -232,7 +233,7 @@ axios.interceptors.request.use(
         requestConfig.params = sanitizedParams;
       }
     }
-    if (!requestConfig.skipAuthorization) {
+    if (!requestConfig.skipAuthorization && !await selectedUif()) {
       const { rcUnifiedCrmExtJwt } = await chromeStorageLocal.get({ rcUnifiedCrmExtJwt: null });
       const requestedToken = getBearerToken(requestConfig.headers) || tokenFromUrl || tokenFromParams;
       const tokenToUse = isManifestServerRequest
@@ -325,7 +326,7 @@ axios.interceptors.response.use(
     }
     await apiErrorHandler.handleApiError(error);
     const isCrmSessionRevoked = error.response?.data?.errorCode === 'CRM_SESSION_REVOKED';
-    if (error.response?.status === 401 && isCrmSessionRevoked && !isLoggingOut) {
+    if (error.response?.status === 401 && isCrmSessionRevoked && !isLoggingOut && !await selectedUif()) {
       const url = error.config?.baseURL ? `${error.config.baseURL}${error.config.url}` : error.config?.url || '';
       const hasBearerHeader = !!(error.config?.headers?.Authorization || error.config?.headers?.authorization);
       if ((url.includes('jwtToken=') || hasBearerHeader) && !url.includes('/unAuthorize') && !(error.config as UnknownRecord)?.skipAuthorization) {
@@ -541,7 +542,7 @@ chrome.runtime.onMessage.addListener(async (request, sender, sendResponse) => {
     switch (request.type) {
       case 'oauthCallBack':
         await oauthCallBackHandler.onMessage({ request, sendResponse });
-        if (await logRecorder.isRecordingLogs()) {
+        if (!request.uifAttempt && await logRecorder.isRecordingLogs()) {
           logRecorder.logAction({ name: request.type, data: request });
         }
         break;

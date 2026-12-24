@@ -9,7 +9,8 @@ import reportPage from '../components/reportPage/reportPage';
 import calldownPage from '../components/calldownPage';
 import appointmentsPage from '../components/appointmentsPage/appointmentsPage';
 import { triggerPendingRecordingCheck } from '../lib/logUtil';
-import { bullhornHeartbeat } from '../misc/bullhorn';
+import { restoreUif, uifOrigin } from '../service/bullhornAuth';
+import { bullhornHeartbeat, scheduleUifHeartbeat } from '../misc/bullhorn';
 import { reset, identify, group, trackRcLogin, trackRcLogout } from '../lib/analytics';
 import releaseNotesPage from '../components/releaseNotesPage';
 import adminCore from '../core/admin';
@@ -130,7 +131,19 @@ export async function onEvent({ data }: EventOptions): Promise<void> {
   }
   console.log('rc-login-status-notify:', data.loggedIn, data.loginNumber, data.contractedCountryCode);
 
-  let crmAuthed = !!rcUnifiedCrmExtJwt;
+  const uif = uifOrigin(platformName, platform);
+  if (uif) {
+    if (data.loggedIn) {
+      const connected = await restoreUif(rcInfo?.value?.cachedData?.extensionInfo?.id);
+      if (!isCurrent()) return;
+      const { crmUserInfo } = await chrome.storage.local.get('crmUserInfo') as UnknownRecord;
+      authCore.setAuth(!!connected, connected ? crmUserInfo?.name : undefined);
+      scheduleUifHeartbeat(connected ? platform : undefined);
+    } else {
+      scheduleUifHeartbeat();
+    }
+  }
+  let crmAuthed = !uif && !!rcUnifiedCrmExtJwt;
   // 2. If logged in
   if (data.loggedIn) {
     // 2.1. Keep Select CRM available in Settings even when automatic selection is skipped.
@@ -144,9 +157,9 @@ export async function onEvent({ data }: EventOptions): Promise<void> {
       }
     }
     document.getElementById('rc-widget')!.style.zIndex = '0';
-    await chrome.storage.local.set({ crmAuthed });
+    if (!uif) await chrome.storage.local.set({ crmAuthed });
     // 2.2. Manifest case: use RC login to login CRM as well
-    if (!crmAuthed && !!platform?.autoLoginCRMWithRingCentralLogin) {
+    if (!uif && !crmAuthed && !!platform?.autoLoginCRMWithRingCentralLogin) {
       if (manifest) {
         const returnedToken = await authCore.apiKeyLogin({ serverUrl: manifest.serverUrl, apiKey: getRcAccessToken(), useLicense: platform.useLicense });
         try {
@@ -229,7 +242,7 @@ export async function onEvent({ data }: EventOptions): Promise<void> {
       }
     }
     // 2.4. If CRM not authed
-    else if (!rcUnifiedCrmExtJwt) {
+    else if (!uif && !rcUnifiedCrmExtJwt) {
       authCore.setAuth(false);
     }
 

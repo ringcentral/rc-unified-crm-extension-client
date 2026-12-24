@@ -273,7 +273,7 @@ async function fetchBullhornUserinfo() {
     const decodedCookie = decodeURIComponent(window.document.cookie);
     const bullhornUsername = decodedCookie.split('"username":"')[1].split('","masterUserId')[0];
     await chrome.storage.local.set({ crm_extension_bullhornUsername: bullhornUsername });
-    const { data: crm_extension_bullhorn_user_urls } = await axios.get(`https://rest.bullhornstaffing.com/rest-services/loginInfo?username=${bullhornUsername}`);
+    const { data: crm_extension_bullhorn_user_urls } = await axios.get(`https://rest.bullhornstaffing.com/rest-services/loginInfo?username=${encodeURIComponent(bullhornUsername)}`);
     await chrome.storage.local.set({ crm_extension_bullhorn_user_urls });
   }
   return { crm_extension_bullhornUsername, crm_extension_bullhorn_user_urls };

@@ -1,3 +1,4 @@
+import { selectedUif } from '../service/bullhornAuth';
 import authCore from '../core/auth';
 import { getPlatformInfo } from '../service/platformService';
 import { showNotification } from './util';
@@ -117,7 +118,7 @@ export async function handleCrmAuthRequiredResponse({
   showUserNotification = true,
   requestToken,
 }: { showUserNotification?: boolean; requestToken?: string | null } = {}): Promise<boolean> {
-  if (await isStaleAuthFailure(requestToken)) {
+  if (await selectedUif() || await isStaleAuthFailure(requestToken)) {
     return false;
   }
   const now = Date.now();
