@@ -1,3 +1,4 @@
+import { sameContact } from '../lib/contactIdentity';
 import axios from 'axios';
 import analytics from '../lib/analytics';
 import { showNotification } from '../lib/util';
@@ -168,11 +169,11 @@ export async function getContact({
   const forceRefreshAccountData = await shouldForceRefreshAccountData({ platformName, isFromManual, isForceRefreshAccountData });
 
   if (rcUnifiedCrmExtJwt) {
-    const contactRes = await axios.get(`${serverUrl}/contact?phoneNumber=${phoneNumber}&overridingFormat=${encodeURIComponent(overridingFormats.toString())}&isExtension=${isExtensionNumber}&isForceRefreshAccountData=${forceRefreshAccountData ? 'true' : 'false'}`);
-    if (!contactRes.data.contact) {
+    const contactRes = await axios.get(`${serverUrl}/contact?phoneNumber=${encodeURIComponent(phoneNumber)}&overridingFormat=${encodeURIComponent(overridingFormats.toString())}&isExtension=${isExtensionNumber}&isForceRefreshAccountData=${forceRefreshAccountData ? 'true' : 'false'}`);
+    if (contactRes.data?.successful === false || !Array.isArray(contactRes.data?.contact)) {
       return {
         matched: false,
-        returnMessage: contactRes.data.returnMessage ?? {
+        returnMessage: contactRes.data?.returnMessage ?? {
           message: t('notifications.warning.noContactFound'),
           messageType: 'warning',
           ttl: 3000,
@@ -200,12 +201,12 @@ export async function getContact({
     const storageObj = await chrome.storage.local.get(cachedSearchContactKey) as UnknownRecord;
     const cachedContacts = storageObj[cachedSearchContactKey] || [];
     for (const cachedContact of cachedContacts) {
-      if (!contactRes.data.contact.some((c: UnknownRecord) => c.id === cachedContact.id)) {
+      if (!cachedContact.isNewContact && !contactRes.data.contact.some((c: UnknownRecord) => sameContact(c, cachedContact, platformName))) {
         contactRes.data.contact.unshift(cachedContact);
       }
     }
     return {
-      matched: contactRes.data.successful,
+      matched: contactRes.data.successful ?? true,
       returnMessage: contactRes.data.returnMessage,
       contactInfo: contactRes.data.contact,
     };
@@ -408,7 +409,7 @@ export async function openContactPage({
         case 'promptToSelect':
           {
             // open prompt page
-            const multiContactPopPromptPageRender = multiContactPopPromptPage.getMultiContactPopPromptPageRender({ contactInfo: existingContacts });
+            const multiContactPopPromptPageRender = multiContactPopPromptPage.getMultiContactPopPromptPageRender({ contactInfo: existingContacts, ...(platformName === 'bullhorn' && { platformName }) });
             getWidgetFrameWindow().postMessage({
               type: 'rc-adapter-register-customized-page',
               page: multiContactPopPromptPageRender,
@@ -455,9 +456,9 @@ export async function openContactPage({
   }
 }
 
-export function refreshContactPromptPage({ contactInfo, searchWord }: UnknownRecord): void {
+export function refreshContactPromptPage({ contactInfo, searchWord, platformName }: UnknownRecord): void {
   // refresh prompt page
-  const multiContactPopPromptPageRender = multiContactPopPromptPage.getMultiContactPopPromptPageRender({ contactInfo, searchWord });
+  const multiContactPopPromptPageRender = multiContactPopPromptPage.getMultiContactPopPromptPageRender({ contactInfo, searchWord, ...(platformName === 'bullhorn' && { platformName }) });
   getWidgetFrameWindow().postMessage({
     type: 'rc-adapter-register-customized-page',
     page: multiContactPopPromptPageRender,

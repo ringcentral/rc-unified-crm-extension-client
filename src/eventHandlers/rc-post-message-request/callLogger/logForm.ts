@@ -1,3 +1,4 @@
+import { logContactId } from '../../../lib/contactIdentity';
 import contactCore from '../../../core/contact';
 import userCore from '../../../core/user';
 import logCore from '../../../core/log';
@@ -62,6 +63,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform, c
                 }
             }
 
+            const contactId = newContactInfo?.id ?? logContactId(data.body.formData.contact, platformName);
             await logCore.addLog(
                 {
                     serverUrl: manifest.serverUrl,
@@ -72,7 +74,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform, c
                     aiNote: data.body.aiNote,
                     transcript: data.body.transcript,
                     subject: data.body.formData.activityTitle ?? "",
-                    contactId: newContactInfo?.id ?? data.body.formData.contact,
+                    contactId,
                     contactType: data.body.formData.newContactType === '' ? data.body.formData.contactType : data.body.formData.newContactType,
                     contactName: data.body.formData.newContactName === '' ? data.body.formData.contactName : data.body.formData.newContactName,
                     additionalSubmission,
@@ -84,7 +86,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform, c
                     const rcUserInfo = ((await chrome.storage.local.get('rcUserInfo')) as { rcUserInfo?: UnknownRecord }).rcUserInfo;
                     const rcAccountId = rcUserInfo?.rcAccountId ?? '';
                     const schedulePayload = {
-                        contactId: newContactInfo?.id ?? data.body.formData.contact,
+                        contactId,
                         contactType: data.body.formData.newContactType === '' ? data.body.formData.contactType : data.body.formData.newContactType,
                         contactName: data.body.formData.newContactName === '' ? data.body.formData.contactName : data.body.formData.newContactName,
                         phoneNumber: contactPhoneNumber,

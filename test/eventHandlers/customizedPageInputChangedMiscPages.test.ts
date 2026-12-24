@@ -698,6 +698,23 @@ describe('customizedPage inputChanged remaining page handlers', () => {
     });
   });
 
+  it('opens the selected Bullhorn type after filtering the multi-contact prompt', async () => {
+    const loaded = await loadPageHandler(
+      '../../src/eventHandlers/rc-post-message-request/customizedPage/inputChanged/pages/getMultiContactPopPromptPage.ts',
+    );
+    const prompt = await loadModule('../../src/components/multiContactPopPromptPage.ts');
+    const contactInfo = [{ id: 7, name: 'Jane', type: 'Contact' }, { id: 7, name: 'Alex', type: 'Lead' }];
+    const page = prompt.getMultiContactPopPromptPageRender({ platformName: 'bullhorn', contactInfo, searchWord: 'Alex' });
+    await loaded.handler.onEvent({
+      ...context, platformName: 'bullhorn',
+      data: dataFor({
+        keys: ['contactList'],
+        formData: { contactList: page.schema.properties.contactList.oneOf[0].const, contactInfo },
+      }),
+    });
+    expect(loaded.contactCore.openContactPage).toHaveBeenCalledWith(expect.objectContaining({ contactId: 7, contactType: 'Lead' }));
+  });
+
   it('opens the selected contact from the multi-contact prompt', async () => {
     const loaded = await loadPageHandler(
       '../../src/eventHandlers/rc-post-message-request/customizedPage/inputChanged/pages/getMultiContactPopPromptPage.ts',

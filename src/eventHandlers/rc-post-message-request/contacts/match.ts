@@ -1,3 +1,5 @@
+import { sameContact } from '../../../lib/contactIdentity';
+import { t } from '../../../i18n';
 import contactCore from '../../../core/contact';
 import { showNotification, responseMessage } from '../../../lib/util';
 
@@ -22,54 +24,30 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
     const { userSettings } = await chrome.storage.local.get('userSettings') as { userSettings: UnknownRecord };
     let matchedContacts: UnknownRecord = {};
     // Case: this is a follow-up contact match event triggered by other functions so to register the matched contacts
-    const tempContactMatchTask = ((await chrome.storage.local.get(`tempContactMatchTask-${data.body.phoneNumbers[0]}`)) as UnknownRecord)[`tempContactMatchTask-${data.body.phoneNumbers[0]}`] as UnknownRecord[] & { phone?: string };
-    if (data.body.phoneNumbers.length === 1 && tempContactMatchTask?.length > 0) {
-        const cachedMatching = getWidgetFrameWindow().phone.contactMatcher.data[tempContactMatchTask.phone];
-        const platformContactMatching = cachedMatching ? cachedMatching[platformName]?.data : [];
-        const formattedMactchContacts = tempContactMatchTask.map(c => ({
+    const phoneNumber = data.body.phoneNumbers[0];
+    const taskKey = `tempContactMatchTask-${phoneNumber}`;
+    const task = ((await chrome.storage.local.get(taskKey)) as UnknownRecord)[taskKey] as UnknownRecord[];
+    if (data.body.phoneNumbers.length === 1 && Array.isArray(task)) {
+        const contacts = task.filter(c => !c.isNewContact);
+        const cachedSearchContactKey = `rc-crm-search-contact-${phoneNumber}`;
+        const storageObj = await chrome.storage.local.get(cachedSearchContactKey) as UnknownRecord;
+        for (const cached of storageObj[cachedSearchContactKey] ?? []) {
+            if (!cached.isNewContact && !contacts.some(c => sameContact(c, cached, platformName))) {
+                contacts.unshift(cached);
+            }
+        }
+        matchedContacts[phoneNumber] = contacts.map(c => ({
             id: c.id,
             type: platformName,
             name: c.name,
-            phoneNumbers: [
-                {
-                    phoneNumber: c.phone,
-                    phoneType: 'direct'
-                }
-            ],
+            phoneNumbers: [{ phoneNumber: c.phone ?? phoneNumber, phoneType: 'direct' }],
             entityType: platformName,
             contactType: c.type,
             createdDate: c.createdDate,
             mostRecentActivityDate: c.mostRecentActivityDate,
             additionalInfo: c.additionalInfo
         }));
-        const cachedSearchContactKey = `rc-crm-search-contact-${data.body.phoneNumbers[0]}`;
-        const storageObj = await chrome.storage.local.get(cachedSearchContactKey) as UnknownRecord;
-        const cachedContacts = (storageObj[cachedSearchContactKey] || []) as UnknownRecord[];
-        for (const cachedContact of cachedContacts) {
-            if (!formattedMactchContacts.some(c => c.id === cachedContact.id)) {
-                formattedMactchContacts.unshift({
-                    id: cachedContact.id,
-                    type: platformName,
-                    name: cachedContact.name,
-                    phoneNumbers: [
-                        {
-                            phoneNumber: cachedContact.phone,
-                            phoneType: 'direct'
-                        }
-                    ],
-                    entityType: platformName,
-                    contactType: cachedContact.type,
-                    createdDate: cachedContact.createdDate,
-                    mostRecentActivityDate: cachedContact.mostRecentActivityDate,
-                    additionalInfo: cachedContact.additionalInfo
-                });
-            }
-        }
-        matchedContacts[data.body.phoneNumbers[0]] = [
-            ...platformContactMatching,
-            ...formattedMactchContacts
-        ];
-        await chrome.storage.local.remove(`tempContactMatchTask-${data.body.phoneNumbers[0]}`);
+        await chrome.storage.local.remove(taskKey);
         console.log('contact match task done.')
     }
     // Case: this is a contact match event triggered as contact match event itself
@@ -82,7 +60,29 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
         // If not a direct number, but allow extension number logging, go ahead as well
         if (contactPhoneNumber.startsWith('+') || allowExtensionNumberLogging) {
             // query on 3rd party API to get the matched contact info and return
-            const { matched: contactMatched, returnMessage: contactMatchReturnMessage, contactInfo } = await contactCore.getContact({ serverUrl: manifest.serverUrl, phoneNumber: contactPhoneNumber, platformName, isFromManual: data.body.triggerFrom === 'manual', isExtensionNumber: !contactPhoneNumber.startsWith('+'), isForceRefresh: true, isToTriggerContactMatch: false }) as UnknownRecord;
+            let result: UnknownRecord;
+            try {
+                result = await contactCore.getContact({
+                    serverUrl: manifest.serverUrl, phoneNumber: contactPhoneNumber, platformName,
+                    isFromManual: data.body.triggerFrom === 'manual', isExtensionNumber: !contactPhoneNumber.startsWith('+'),
+                    isForceRefresh: true, isToTriggerContactMatch: false
+                });
+            } catch (error) {
+                // Keep the widget queue moving while the popup handles session recovery.
+                const response = (error as UnknownRecord)?.response;
+                const warning = response?.data?.returnMessage;
+                const authError = response?.status === 400 || response?.status === 401;
+                result = {
+                    matched: false,
+                    returnMessage: {
+                        messageType: warning?.messageType ?? 'warning',
+                        message: warning?.message || t(authError ? 'notifications.warning.connectToCrm' : 'settings.appearance.error'),
+                        ttl: warning?.ttl ?? 3000,
+                        details: warning?.details
+                    }
+                };
+            }
+            const { matched: contactMatched, returnMessage: contactMatchReturnMessage, contactInfo } = result;
             if (contactMatched) {
                 if (!matchedContacts[contactPhoneNumber]) {
                     matchedContacts[contactPhoneNumber] = [];

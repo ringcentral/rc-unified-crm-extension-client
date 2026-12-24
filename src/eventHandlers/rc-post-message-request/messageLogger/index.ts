@@ -1,3 +1,4 @@
+import { logContactId, sameContact } from '../../../lib/contactIdentity';
 import userCore from '../../../core/user';
 import { showNotification, responseMessage } from '../../../lib/util';
 import logCore from '../../../core/log';
@@ -351,7 +352,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
         isMain: true,
         note: '',
         additionalSubmission,
-        contactId: newContactInfo?.id ?? data.body.formData.contact,
+        contactId: newContactInfo?.id ?? logContactId(data.body.formData.contact, platformName),
         contactType: data.body.formData.newContactType === '' ? data.body.formData.contactType : data.body.formData.newContactType,
         contactName: data.body.formData.newContactName === '' ? data.body.formData.contactName : data.body.formData.newContactName,
       });
@@ -389,7 +390,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
           isMain: true,
           note: '',
           additionalSubmission,
-          contactId: newContactInfo?.id ?? formData.contact,
+          contactId: newContactInfo?.id ?? logContactId(formData.contact, platformName),
           contactType: formData.newContactType === '' ? formData.contactType : formData.newContactType,
           contactName: formData.newContactName === '' ? formData.contactName : formData.newContactName,
           contactPhoneNumber: formData.contactPhoneNumber
@@ -407,12 +408,12 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
           phoneNumber: correspondent.phoneNumber,
           platformName
         });
-        const cachedSearchContactKey = `rc-crm-search-contact-${data.body.conversation.correspondents[0].phoneNumber}`;
+        const cachedSearchContactKey = `rc-crm-search-contact-${correspondent.phoneNumber}`;
         const storageObj = await chrome.storage.local.get(cachedSearchContactKey) as UnknownRecord;
         const cachedContacts = (storageObj[cachedSearchContactKey] || []) as UnknownRecord[];
 
         for (const cachedContact of cachedContacts) {
-          if (!singleContactMatchResult?.contactInfo?.some(c => c.id === cachedContact.id)) {
+          if (!singleContactMatchResult?.contactInfo?.some(c => sameContact(c, cachedContact, platformName))) {
             singleContactMatchResult?.contactInfo?.unshift(cachedContact);
           }
         }
@@ -429,7 +430,9 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
         triggerType: data.body.triggerType,
         platformName,
         direction: '',
-        contactInfo: getContactMatchResult.contactInfo ?? [],
+        contactInfo: platformName === 'bullhorn' && data.body.conversation.correspondents.length === 1
+          ? getContactMatchResult[data.body.conversation.correspondents[0].phoneNumber] ?? []
+          : getContactMatchResult.contactInfo ?? [],
         getContactMatchResult
       });
       const { implementedInterfaces } = await chrome.storage.local.get({ implementedInterfaces: null }) as { implementedInterfaces?: UnknownRecord | null };

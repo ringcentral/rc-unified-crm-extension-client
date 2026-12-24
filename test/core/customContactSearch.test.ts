@@ -83,6 +83,51 @@ describe('customContactSearch', () => {
     });
   });
 
+  it('uses distinct selection values without replacing numeric Bullhorn IDs', async () => {
+    const contact = [{ id: 7, type: 'Contact' }, { id: 7, type: 'Lead' }];
+    vi.mocked(axios.get).mockResolvedValueOnce({ data: { contact } });
+    const core = await loadCustomContactSearch();
+    const page = await core.getCustomContactSearchData({
+      serverUrl: 'https://server.example', pageId: 'search', platformName: 'bullhorn',
+    });
+    expect(page.schema.properties.contactList.oneOf.map(option => option.const))
+      .toEqual(['["Contact",7]', '["Lead",7]']);
+    expect(page.formData.contactInfo).toEqual(contact);
+  });
+
+  it.each([
+    { successful: true, contact: [] },
+    { successful: false },
+    { successful: false, contact: [{ id: 1 }] },
+    {},
+  ])('warns without building a page for %j', async (data) => {
+    vi.mocked(axios.get).mockResolvedValueOnce({ data });
+    const core = await loadCustomContactSearch();
+    await expect(core.getCustomContactSearchData({ serverUrl: 'https://server.example', pageId: 'search' }))
+      .resolves.toBeUndefined();
+    expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ message: expect.any(String) }));
+  });
+
+  it('uses the connection warning for a plain-text JWT rejection', async () => {
+    vi.mocked(axios.get).mockRejectedValueOnce({ response: { status: 400, data: 'Invalid JWT token' } });
+    const core = await loadCustomContactSearch();
+    await expect(core.getCustomContactSearchData({ serverUrl: 'https://server.example', pageId: 'search' }))
+      .resolves.toBeUndefined();
+    const { t } = await import('../../src/i18n/index.ts');
+    expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ message: t('notifications.warning.connectToCrm') }));
+  });
+
+  it('surfaces HTTP errors once without using any returned contacts', async () => {
+    vi.mocked(axios.get).mockRejectedValueOnce({
+      response: { status: 401, data: { errorCode: 'CRM_SESSION_REVOKED', returnMessage: { message: 'Reconnect' } } },
+    });
+    const core = await loadCustomContactSearch();
+    await expect(core.getCustomContactSearchData({ serverUrl: 'https://server.example', pageId: 'search' }))
+      .resolves.toBeUndefined();
+    expect(axios.get).toHaveBeenCalledTimes(1);
+    expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ message: 'Reconnect' }));
+  });
+
   it('returns appointment contact list with contacts without email disabled by default', async () => {
     seedStorage({ rcUnifiedCrmExtJwt: 'jwt-1' });
     vi.mocked(axios.get).mockResolvedValueOnce({

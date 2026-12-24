@@ -109,6 +109,43 @@ describe('contact search custom-button and selection handlers', () => {
     });
   });
 
+  it.each(['Call', 'Message'])('ends %s loading without navigating when search returns no page', async (kind) => {
+    const { handler, contactSearch } = await loadSearchButtonHandler(
+      `../../src/eventHandlers/rc-post-message-request/custom-button-click/contactSearch/contactSearchAdapterButton${kind}Log.ts`,
+    );
+    const post = vi.spyOn(window, 'postMessage');
+    contactSearch.getCustomContactSearchData.mockResolvedValueOnce(undefined);
+    await handler.onEvent({ ...context(), platformName: 'bullhorn', data: searchButtonData() });
+    expect(contactSearch.getCustomContactSearchData).toHaveBeenCalledWith(expect.objectContaining({ platformName: 'bullhorn' }));
+    expect(getWidgetPostMessages()).toEqual([]);
+    expect(post).toHaveBeenLastCalledWith({ type: 'rc-log-modal-loading-off' }, '*');
+  });
+
+  it.each(['Call', 'Message'])('keeps the selected Bullhorn Lead alongside a same-ID Contact for %s', async kind => {
+    const { handler, logPage } = await loadSearchResultHandler(
+      `../../src/eventHandlers/rc-post-message-request/customizedPage/inputChanged/pages/contactSearchResult${kind}Log.ts`,
+    );
+    const contact = { id: 7, type: 'Contact', name: 'Jane' };
+    const lead = { id: 7, type: 'Lead', name: 'Alex' };
+    const key = 'rc-crm-search-contact-+16505550100';
+    seedStorage({ cacheLogPageData: { id: 'log', contactInfo: [contact] }, [key]: [contact] });
+    await handler.onEvent({
+      ...context(), platformName: 'bullhorn',
+      data: { body: {
+        keys: ['contactList'],
+        page: { formData: { contactInfo: [contact, lead] } },
+        formData: { contactList: '["Lead",7]', contactPhoneNumber: '+16505550100' },
+      } },
+    });
+    expect(readStorage()[key]).toEqual([contact, lead]);
+    expect(logPage.getUpdatedLogPageRender).toHaveBeenCalledWith(expect.objectContaining({
+      logType: kind,
+      updateData: expect.objectContaining({
+        formData: expect.objectContaining({ contact: '["Lead",7]', contactType: 'Lead', contactName: 'Alex', contactInfo: [contact, lead] }),
+      }),
+    }));
+  });
+
   it('opens call-log contact search result pages', async () => {
     const loaded = await loadSearchButtonHandler(
       '../../src/eventHandlers/rc-post-message-request/custom-button-click/contactSearch/contactSearchAdapterButtonCallLog.ts',

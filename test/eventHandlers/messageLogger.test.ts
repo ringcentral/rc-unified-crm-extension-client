@@ -83,7 +83,7 @@ async function loadMessageLogger() {
   vi.doMock('../../src/components/logPage.ts', () => ({ default: logPage }));
 
   const groupLogPage = {
-    getGroupLogPageRender: vi.fn(() => ({ id: 'groupMessageLogPage' })),
+    getGroupLogPageRender: vi.fn<(args: Record<string, any>) => Record<string, any>>(() => ({ id: 'groupMessageLogPage' })),
   };
   vi.doMock('../../src/components/groupLogPage.ts', () => ({ default: groupLogPage }));
 
@@ -163,6 +163,69 @@ const context = {
 };
 
 describe('messageLogger', () => {
+  it('keeps Bullhorn group SMS defaults and submissions scoped to each phone number', async () => {
+    const first = '+16505550100';
+    const second = '+16505550101';
+    const group = conversation({ correspondents: [{ phoneNumber: first }, { phoneNumber: second }] });
+    const lead = { id: 7, type: 'Lead', name: 'Alex' };
+    const contact = { id: 7, type: 'Contact', name: 'Jane' };
+    seedStorage({ userSettings: {}, [`rc-crm-search-contact-${first}`]: [lead] });
+    const { messageLogger, contactCore, logCore, groupLogPage } = await loadMessageLogger();
+    const renderer = await vi.importActual<typeof import('../../src/components/groupLogPage')>('../../src/components/groupLogPage');
+    groupLogPage.getGroupLogPageRender.mockImplementationOnce(renderer.default.getGroupLogPageRender);
+    contactCore.getContact.mockResolvedValueOnce({ contactInfo: [] }).mockResolvedValueOnce({ contactInfo: [contact] });
+    const bullhorn = {
+      ...context, platformName: 'bullhorn', manifest: { ...manifest(), platforms: { bullhorn: { displayName: 'Bullhorn' } } },
+    };
+    await messageLogger.onEvent({
+      ...bullhorn, data: eventFor({ triggerType: 'manual', redirect: true, conversation: group }),
+    });
+    const { formData } = getWidgetPostMessages()[0].message.page;
+    expect(formData).toMatchObject({
+      section_0: { contactPhoneNumber: first, contact: '["Lead",7]', contactType: 'Lead', contactName: 'Alex' },
+      section_1: { contactPhoneNumber: second, contact: '["Contact",7]', contactType: 'Contact', contactName: 'Jane' },
+    });
+    await messageLogger.onEvent({
+      ...bullhorn, data: eventFor({ triggerType: 'logForm', conversation: group, formData }),
+    });
+    expect(logCore.addLog).toHaveBeenCalledTimes(2);
+    expect(logCore.addLog).toHaveBeenCalledWith(expect.objectContaining({
+      contactPhoneNumber: first, contactId: 7, contactType: 'Lead', contactName: 'Alex',
+    }));
+    expect(logCore.addLog).toHaveBeenCalledWith(expect.objectContaining({
+      contactPhoneNumber: second, contactId: 7, contactType: 'Contact', contactName: 'Jane',
+    }));
+  });
+
+  it.each([false, true])('submits the original Bullhorn message contact ID (group %s)', async group => {
+    seedStorage({ userSettings: {} });
+    const { messageLogger, logCore } = await loadMessageLogger();
+    const form = {
+      contact: '["Lead",7]', contactType: 'Lead', contactName: 'Alex',
+      newContactName: '', newContactType: '', contactPhoneNumber: '+16505550100',
+    };
+    await messageLogger.onEvent({
+      ...context, platformName: 'bullhorn', manifest: { ...manifest(), platforms: { bullhorn: {} } },
+      data: eventFor({ triggerType: 'logForm', formData: group ? { section_0: form } : form }),
+    });
+    expect(logCore.addLog).toHaveBeenCalledWith(expect.objectContaining({
+      contactId: 7, contactType: 'Lead', contactName: 'Alex',
+    }));
+  });
+
+  it('caches both Bullhorn types for the return from message contact search', async () => {
+    const lead = { id: 7, type: 'Lead', name: 'Alex' };
+    const contact = { id: 7, type: 'Contact', name: 'Jane' };
+    seedStorage({ userSettings: {}, 'rc-crm-search-contact-+16505550100': [lead] });
+    const { messageLogger, logUtil, contactCore } = await loadMessageLogger();
+    contactCore.getContact.mockResolvedValueOnce({ contactInfo: [contact] });
+    await messageLogger.onEvent({
+      ...context, platformName: 'bullhorn', manifest: { ...manifest(), platforms: { bullhorn: {} } },
+      data: eventFor({ triggerType: 'manual', redirect: true }),
+    });
+    expect(logUtil.cacheLogPageData).toHaveBeenCalledWith(expect.objectContaining({ contactInfo: [lead, contact] }));
+  });
+
   it('rejects extension numbers and unsupported group auto logs early', async () => {
     seedStorage({ userSettings: {} });
     const { messageLogger, util, logCore } = await loadMessageLogger();

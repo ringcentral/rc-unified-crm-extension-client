@@ -1,3 +1,4 @@
+import { sameContact } from '../../../lib/contactIdentity';
 import contactCore from '../../../core/contact';
 import { showNotification, responseMessage, isObjectEmpty } from '../../../lib/util';
 import logCore from '../../../core/log';
@@ -46,7 +47,7 @@ async function onEvent({ data, triggerTypeInUse, manifest, platformInfo, platfor
         return;
     }
     for (const cachedContact of cachedContacts) {
-        if (!callMatchedContact.some(c => c.id === cachedContact.id)) {
+        if (!callMatchedContact.some(c => sameContact(c, cachedContact, platformName))) {
             callMatchedContact.unshift(cachedContact);
         }
     }

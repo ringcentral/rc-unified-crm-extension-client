@@ -1,3 +1,4 @@
+import { logContactId } from '../lib/contactIdentity';
 import { t } from '../i18n';
 import { buildSingleContactSection, getContactFieldOptions } from './logPageUtils';
 
@@ -281,7 +282,7 @@ function collectGroupLogFormData(formData: UnknownRecord, manifest: UnknownRecor
         }
 
         return {
-            contact: sectionFormData.contact,
+            contact: logContactId(sectionFormData.contact, platformName),
             contactType: sectionFormData.newContactType !== '' ? sectionFormData.newContactType : sectionFormData.contactType,
             contactName: sectionFormData.newContactName !== '' ? sectionFormData.newContactName : sectionFormData.contactName,
             newContactName: sectionFormData.newContactName,

@@ -100,6 +100,33 @@ describe('rc-active-call-notify event handler', () => {
     vi.mocked(responseMessage).mockReset();
   });
 
+  const placeholder = { id: 'createNewContact', isNewContact: true, name: 'Create new contact...' };
+  const alex = { id: 7, type: 'Lead', name: 'Alex Lee' };
+  it.each([
+    { contacts: [alex], name: 'Alex Lee' },
+    { contacts: [placeholder, alex], name: 'Alex Lee' },
+    { contacts: [placeholder], name: undefined },
+    { contacts: [], name: undefined },
+    { contacts: [alex, { id: 7, type: 'Contact', name: 'Jane' }], name: undefined },
+  ])('uses only a unique Bullhorn caller for ringing and log subject ($contacts)', async ({ contacts, name }) => {
+    vi.mocked(getPlatformInfo).mockResolvedValue({ platformName: 'bullhorn' });
+    vi.mocked(contactCore.getContact).mockResolvedValue({ matched: true, contactInfo: contacts });
+    const handler = await loadActiveCallHandler();
+    for (const telephonyStatus of ['Ringing', 'CallConnected']) {
+      await handler.onEvent({
+        popupContext: {},
+        data: { call: { telephonyStatus, sessionId: 'session', direction: 'Inbound', from: { phoneNumber: '+14155556010' } } },
+      });
+    }
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'incomingCallRinging', callerName: name,
+    }));
+    expect(cacheLogPageData).toHaveBeenCalledWith(expect.objectContaining({
+      contactInfo: contacts,
+      logInfo: expect.objectContaining({ subject: name ? `Inbound Call from ${name}` : 'Inbound Call' }),
+    }));
+  });
+
   it('handles inbound ringing by setting ongoing-call state and opening the matched contact on first ring', async () => {
     seedStorage({ userSettings: {} });
     const handler = await loadActiveCallHandler();

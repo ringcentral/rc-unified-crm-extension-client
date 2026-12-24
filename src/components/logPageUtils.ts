@@ -1,3 +1,4 @@
+import { contactValue } from '../lib/contactIdentity';
 import { t } from '../i18n';
 
 type UnknownRecord = Record<string, any>;
@@ -26,10 +27,10 @@ function buildSearchableUISchema(options: UnknownRecord[] = []): UnknownRecord {
     };
 }
 
-function buildContactOptions(contactInfo: UnknownRecord[] = [], useContactSearch?: boolean): UnknownRecord[] {
+function buildContactOptions(contactInfo: UnknownRecord[] = [], useContactSearch?: boolean, platformName?: string): UnknownRecord[] {
     const contactList: UnknownRecord[] = contactInfo.map(c => {
         return {
-            const: c.id,
+            const: c.isNewContact || c.id === 'createNewContact' ? c.id : contactValue(c, platformName),
             title: c.name,
             type: c.type,
             description: c.type ? `${c.type} - ${c.id}` : '',
@@ -203,7 +204,7 @@ function buildNewContactWidget(defaultContact: UnknownRecord, manifest: UnknownR
 // Builds the schema, uiSchema, and formData for a single contact section
 // in a message createLog form. Used by groupLogPage.js for each group SMS correspondent.
 function buildSingleContactSection({ contactInfo, manifest, platformName, logInfo, useContactSearch, id, contactPhoneNumber }: UnknownRecord): UnknownRecord {
-    const contactList = buildContactOptions(contactInfo, useContactSearch);
+    const contactList = buildContactOptions(contactInfo, useContactSearch, platformName);
     const defaultContact = contactList.some(c => c.toNumberEntity)
         ? contactList.find(c => c.toNumberEntity)
         : (contactList[0] ?? null);

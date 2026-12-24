@@ -262,6 +262,46 @@ describe('contact core', () => {
     expect(readStorage()['tempContactMatchTask-16505550100']).toBeUndefined();
   });
 
+  it('encodes a Bullhorn number once and keeps same-ID entities distinct on manual refresh', async () => {
+    const phoneNumber = '+14155556010';
+    const contact = { id: 42, type: 'Contact', name: 'Alex' };
+    const lead = { id: 42, type: 'Lead', name: 'Lee' };
+    seedStorage({
+      rcUnifiedCrmExtJwt: 'jwt',
+      [`rc-crm-search-contact-${phoneNumber}`]: [lead, contact],
+    });
+    vi.mocked(getManifest).mockResolvedValueOnce({ platforms: {} });
+    vi.mocked(axios.get).mockResolvedValueOnce({ data: { contact: [contact] } });
+    const core = await loadContactCore();
+    const result = await core.getContact({
+      serverUrl: 'https://server.example', platformName: 'bullhorn', phoneNumber,
+      isFromManual: true, isForceRefresh: true,
+    });
+    expect(axios.get).toHaveBeenCalledWith(
+      'https://server.example/contact?phoneNumber=%2B14155556010&overridingFormat=&isExtension=false&isForceRefreshAccountData=true',
+    );
+    expect(result).toMatchObject({ matched: true, contactInfo: [lead, contact] });
+    expect(readStorage()[`tempContactMatchTask-${phoneNumber}`]).toEqual([contact]);
+  });
+
+  it('keeps creation options out of widget tasks and rejects partial failed responses', async () => {
+    const placeholder = { id: 'createNewContact', isNewContact: true, defaultContactType: 'Lead' };
+    seedStorage({ rcUnifiedCrmExtJwt: 'jwt' });
+    vi.mocked(getManifest).mockResolvedValue({ platforms: {} });
+    vi.mocked(axios.get)
+      .mockResolvedValueOnce({ data: { successful: true, contact: [placeholder] } })
+      .mockResolvedValueOnce({ data: { successful: false, contact: [{ id: 42 }], errorCode: 'CRM_SESSION_INVALID' } });
+    const core = await loadContactCore();
+    const options = { serverUrl: 'https://server.example', platformName: 'bullhorn', isForceRefresh: true };
+    await expect(core.getContact({ ...options, phoneNumber: '+14155556010' }))
+      .resolves.toMatchObject({ matched: true, contactInfo: [placeholder] });
+    expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('isForceRefreshAccountData=false'));
+    expect(readStorage()['tempContactMatchTask-+14155556010']).toEqual([]);
+    await expect(core.getContact({ ...options, phoneNumber: '+14155556011' }))
+      .resolves.toMatchObject({ matched: false, contactInfo: null });
+    expect(readStorage()['tempContactMatchTask-+14155556011']).toBeUndefined();
+  });
+
   it('hydrates Bullhorn contact options from account data while preserving the legacy shape', async () => {
     seedStorage({ rcUnifiedCrmExtJwt: 'jwt-1' });
     vi.mocked(axios.get)
