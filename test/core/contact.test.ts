@@ -1,6 +1,6 @@
 import axios from 'axios';
 import analytics from '../../src/lib/analytics.ts';
-import { showNotification } from '../../src/lib/util.ts';
+import { responseMessage, showNotification } from '../../src/lib/util.ts';
 import { getManifest } from '../../src/service/manifestService.ts';
 import multiContactPopPromptPage from '../../src/components/multiContactPopPromptPage.ts';
 import { loadModule } from '../helpers/loadModule';
@@ -23,6 +23,9 @@ vi.mock('../../src/lib/analytics.ts', () => ({
 
 vi.mock('../../src/lib/util.ts', () => ({
   showNotification: vi.fn(),
+  responseMessage: vi.fn(),
+  getRcInfo: vi.fn(),
+  getRcAccessToken: vi.fn(() => 'rc-token'),
 }));
 
 vi.mock('../../src/service/manifestService.ts', () => ({
@@ -92,6 +95,185 @@ describe('contact core', () => {
     vi.mocked(getManifest).mockResolvedValue(manifest());
     vi.spyOn(window, 'open').mockImplementation(() => ({ blur: vi.fn() }) as unknown as Window);
     vi.spyOn(window, 'focus').mockImplementation(() => {});
+  });
+
+  describe('Bullhorn UIF phone matching', () => {
+    const origin = 'https://cae.example';
+    const phone = '+14155556010';
+    const session = { origin, id: 'attempt', owner: '123', token: 'callback-jwt' };
+    const options = { platformName: 'bullhorn', phoneNumber: phone, isToTriggerContactMatch: false };
+    const platform = { ...manifest().platforms.bullhorn, auth: { type: 'oauth' } };
+    const row = { id: 7, type: 'Candidate', name: 'Jane', createdDate: 12, mostRecentActivityDate: 34,
+      phone, additionalInfo: { noteActions: ['Call'] } };
+    const success = { successful: true, contact: [row] };
+    const headers = { 'x-refreshed-jwt-token': 'renewed' };
+    const http = vi.fn();
+
+    beforeEach(() => {
+      vi.stubEnv('BULLHORN_UIF_ORIGIN', origin);
+      vi.stubGlobal('fetch', http.mockReset());
+      vi.stubGlobal('navigator', { locks: { request: (_, run) => run() } });
+      localStorage.setItem('sdk-rc-widgetplatform', JSON.stringify({ owner_id: session.owner }));
+      seedStorage({ 'platform-info': { platformName: 'bullhorn' }, bullhornUifSession: session });
+      vi.mocked(getManifest).mockResolvedValue({ platforms: { bullhorn: platform } });
+    });
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    });
+
+    it('refreshes from the callback through the widget, ignoring old tasks and caches, then rotates the JWT', async () => {
+      const task = 'tempContactMatchTask-' + phone;
+      const stale = [{ id: 99, name: 'Old' }];
+      seedStorage({
+        [task]: stale, ['rc-crm-search-contact-' + phone]: stale,
+        bullhornUifSession: { ...session, token: undefined, username: 'Jane', apiUrl: 'api', tokenUrl: 'token' },
+      });
+      getWidgetFrameWindow().phone.contactMatcher.data = { [phone]: { bullhorn: { data: stale } } };
+      const returnMessage = { messageType: 'warning', message: 'No matches', ttl: 4500, details: [{ items: ['Try again'] }] };
+      http.mockResolvedValueOnce(Response.json({ successful: true, jwtToken: session.token }))
+        .mockResolvedValueOnce(Response.json(success, { headers }))
+        .mockResolvedValueOnce(Response.json({ successful: true, returnMessage,
+          contact: [{ id: 'createNewContact', isNewContact: true, defaultContactType: 'Lead' }] }));
+      await loadContactCore();
+      const { finishUif } = await import('../../src/service/bullhornAuth');
+      expect(await finishUif(origin, session.id,
+        'https://ringcentral.github.io/ringcentral-embeddable/redirect.html?code=abc&state=platform%3Dbullhorn')).toBe(true);
+      const { onEvent } = await import('../../src/eventHandlers/rc-post-message-request/contacts/match');
+      const event = { platformName: 'bullhorn', manifest: manifest(),
+        data: { requestId: 'refresh', body: { phoneNumbers: [phone], triggerFrom: 'manual' } } };
+      await onEvent(event);
+      expect(http).toHaveBeenCalledTimes(2);
+      const [url, config] = http.mock.calls[1];
+      expect(url).toBe(origin + '/contact?phoneNumber=%2B14155556010&overridingFormat=&isExtension=false&isForceRefreshAccountData=true');
+      expect(config).toMatchObject({ method: 'GET', credentials: 'omit', redirect: 'error', cache: 'no-store' });
+      expect(config.body).toBeUndefined();
+      expect(config.headers).toEqual({ Authorization: 'Bearer callback-jwt' });
+      expect(responseMessage).toHaveBeenCalledWith('refresh', { data: { [phone]: [{
+        id: 7, name: 'Jane', type: 'bullhorn', entityType: 'bullhorn', contactType: 'Candidate',
+        createdDate: 12, mostRecentActivityDate: 34, additionalInfo: row.additionalInfo,
+        phoneNumbers: [{ phoneNumber: phone, phoneType: 'direct' }],
+      }] } });
+      expect(showNotification).not.toHaveBeenCalled();
+      expect(readStorage()[task]).toBeUndefined();
+      await onEvent(event);
+      expect(http.mock.calls[2][1].headers).toEqual({ Authorization: 'Bearer renewed' });
+      expect(responseMessage).toHaveBeenLastCalledWith('refresh', { data: { [phone]: [] } });
+      expect(showNotification).toHaveBeenCalledWith({ level: 'warning', message: 'No matches', ttl: 4500, details: returnMessage.details });
+      expect(readStorage().rcUnifiedCrmExtJwt).toBeUndefined();
+      expect(axios.get).not.toHaveBeenCalled();
+    });
+
+    it.each([undefined, { ...session, token: '' }, { ...session, exchanging: true },
+      { ...session, owner: 'other' }, { ...session, origin: 'https://other.example' }])(
+      'rejects a missing or mismatched session %# without legacy fallback', async value => {
+        seedStorage({ bullhornUifSession: value, rcUnifiedCrmExtJwt: 'legacy' });
+        const core = await loadContactCore();
+        expect(await core.getContact(options)).toMatchObject({ matched: false, returnMessage: { message: 'notifications.warning.connectToCrm' } });
+        expect(http).not.toHaveBeenCalled();
+        expect(axios.get).not.toHaveBeenCalled();
+      });
+
+    it.each([false, true])('rejects logout during UIF selection with queued contact = %s', async queued => {
+      await loadContactCore();
+      const { matchUifContact, logoutUif } = await import('../../src/service/bullhornAuth');
+      const params = new URLSearchParams({ phoneNumber: phone });
+      if (queued) {
+        http.mockResolvedValueOnce(Response.json(success));
+        expect(await matchUifContact(origin, params, true)).toMatchObject(success);
+        http.mockClear();
+      }
+      http.mockResolvedValueOnce(Response.json({ successful: true }));
+      vi.mocked(getManifest).mockImplementationOnce(async () => {
+        await logoutUif(origin, false);
+        return { platforms: { bullhorn: platform } };
+      });
+      const result = await matchUifContact(origin, params, false);
+      expect(readStorage().bullhornUifSession).toBeUndefined();
+      expect(http).toHaveBeenCalledTimes(1);
+      expect(http).toHaveBeenCalledWith(origin + '/unAuthorize', expect.objectContaining({ method: 'POST' }));
+      expect(result).toEqual({ successful: false, rejected: true });
+    });
+
+    it.each(['logout', 'owner', 'platform', 'session', 'rotation'])('guards renewal during %s', async change => {
+      http.mockImplementationOnce(() => {
+        if (change === 'logout') seedStorage({ bullhornUifSession: undefined });
+        if (change === 'owner') localStorage.removeItem('sdk-rc-widgetplatform');
+        if (change === 'platform') seedStorage({ 'platform-info': { platformName: 'other' } });
+        if (change === 'session') seedStorage({ bullhornUifSession: { ...session, id: 'next' } });
+        if (change === 'rotation') seedStorage({ bullhornUifSession: { ...session, token: 'newer' } });
+        return Response.json(success, { headers });
+      });
+      const core = await loadContactCore();
+      const result = await core.getContact(options);
+      expect(result.matched).toBe(change === 'rotation');
+      expect(readStorage().bullhornUifSession?.token).not.toBe('renewed');
+    });
+
+    it('distinguishes JWT rejection, session errors and transient failures without adopting failure headers', async () => {
+      const warning = { message: 'Rate limited', messageType: 'warning', ttl: 2000 };
+      http.mockResolvedValueOnce(new Response('Please go to Settings and authorize CRM platform', { status: 400 }))
+        .mockResolvedValueOnce(Response.json({ successful: false, errorCode: 'CRM_SESSION_INVALID' }, { headers }))
+        .mockResolvedValueOnce(Response.json({ successful: false, errorCode: 'CRM_SESSION_REVOKED' }, { status: 401 }))
+        .mockResolvedValueOnce(Response.json({ successful: false, returnMessage: warning }))
+        .mockResolvedValueOnce(Response.json({ error: 'Repeated number' }, { status: 400 }))
+        .mockResolvedValueOnce(Response.json({ successful: true, contact: null }, { headers }))
+        .mockResolvedValueOnce(new Response('bad JSON'))
+        .mockRejectedValueOnce(new Error('offline'));
+      const core = await loadContactCore();
+      expect((await core.getContact(options)).returnMessage.message).toBe('notifications.warning.connectToCrm');
+      for (const errorCode of ['CRM_SESSION_INVALID', 'CRM_SESSION_REVOKED']) {
+        expect(await core.getContact(options)).toMatchObject({ matched: false, errorCode });
+      }
+      expect((await core.getContact(options)).returnMessage).toEqual(warning);
+      for (let i = 0; i < 4; i++) {
+        expect(await core.getContact(options)).toMatchObject({ matched: false, returnMessage: { message: 'settings.appearance.error' } });
+      }
+      expect(readStorage().bullhornUifSession).toEqual(session);
+    });
+
+    it('consumes a widget follow-up once and discards an older response after a manual refresh', async () => {
+      const core = await loadContactCore();
+      const automatic = { ...options, isToTriggerContactMatch: true };
+      http.mockResolvedValueOnce(Response.json(success));
+      await core.getContact(automatic);
+      expect(await core.getContact(options)).toMatchObject({ matched: true, contactInfo: [row] });
+      expect(http).toHaveBeenCalledTimes(1);
+      let complete: (value: Response) => void;
+      http.mockReturnValueOnce(new Promise<Response>(resolve => { complete = resolve; }))
+        .mockResolvedValueOnce(Response.json({ successful: true, contact: [] }));
+      const pending = core.getContact(automatic);
+      await vi.waitFor(() => expect(http).toHaveBeenCalledTimes(2));
+      expect(await core.getContact({ ...options, isFromManual: true })).toMatchObject({ matched: true, contactInfo: [] });
+      complete(Response.json(success, { headers }));
+      expect(await pending).toMatchObject({ matched: false, contactInfo: null });
+      expect(getWidgetPostMessages()).toHaveLength(1);
+      expect(readStorage().bullhornUifSession).toEqual(session);
+    });
+
+    it('uses the legacy route for admin-managed Bullhorn with UIF configured', async () => {
+      vi.mocked(getManifest).mockResolvedValue({ platforms: { bullhorn: {
+        auth: { type: 'oauth', oauth: { adminManaged: { enabled: true } } },
+      } } });
+      seedStorage({ rcUnifiedCrmExtJwt: 'legacy' });
+      vi.mocked(axios.get).mockResolvedValueOnce({ data: success });
+      const core = await loadContactCore();
+      expect(await core.getContact({ ...options, serverUrl: manifest().serverUrl })).toMatchObject({ matched: true });
+      expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('https://server.example/contact?'));
+      expect(http).not.toHaveBeenCalled();
+    });
+
+    it('honors automatic flags, format settings and explicit account refresh', async () => {
+      seedStorage({ userSettings: { overridingPhoneNumberFormat: { value: '+1' }, overridingPhoneNumberFormat2: { value: '###' } } });
+      http.mockImplementation(() => Response.json(success));
+      const core = await loadContactCore();
+      await core.getContact({ ...options, phoneNumber: '123', isExtensionNumber: true, isForceRefresh: true });
+      expect(http.mock.calls[0][0]).toBe(origin + '/contact?phoneNumber=123&overridingFormat=%2B1%2C%23%23%23&isExtension=true&isForceRefreshAccountData=false');
+      await core.getContact({ ...options, isForceRefreshAccountData: true });
+      vi.mocked(getManifest).mockResolvedValue({ platforms: { bullhorn: { ...platform, page: { disableContactCache: true } } } });
+      await core.getContact(options);
+      for (const [url] of http.mock.calls.slice(1)) expect(url).toContain('isForceRefreshAccountData=true');
+    });
   });
 
   it('reads locally cached widget contacts by phone number and platform', async () => {

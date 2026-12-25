@@ -5,6 +5,7 @@ import { showNotification } from '../lib/util';
 import multiContactPopPromptPage from '../components/multiContactPopPromptPage';
 import { t } from '../i18n';
 import { getManifest } from '../service/manifestService';
+import { matchUifContact, uifOrigin } from '../service/bullhornAuth';
 import { isSafeHttpUrl, renderUrlTemplate } from '../lib/urlTemplate';
 import { getPageAccountDataFields, getPlatformAccountDataKeys } from '../lib/accountData';
 import adminCore from './admin';
@@ -139,7 +140,10 @@ export async function getContact({
   isForceRefreshAccountData = false,
   isToTriggerContactMatch = true,
 }: UnknownRecord): Promise<UnknownRecord> {
-  if (!isForceRefresh) {
+  const bullhorn = platformName === 'bullhorn' && process.env.BULLHORN_UIF_ORIGIN
+    ? (await getManifest() as UnknownRecord)?.platforms?.bullhorn : undefined;
+  const origin = uifOrigin(platformName, bullhorn);
+  if (!origin && !isForceRefresh) {
     const cachedContact = getLocalCachedContact({ phoneNumber, platformName });
     if (cachedContact.length > 0) {
       return {
@@ -154,7 +158,6 @@ export async function getContact({
       };
     }
   }
-  const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as UnknownRecord;
   const overridingFormats = [];
   const { userSettings } = await chrome.storage.local.get('userSettings') as UnknownRecord;
   if (userSettings?.overridingPhoneNumberFormat?.value) {
@@ -166,8 +169,39 @@ export async function getContact({
   if (userSettings?.overridingPhoneNumberFormat3?.value) {
     overridingFormats.push(userSettings.overridingPhoneNumberFormat3.value);
   }
+  if (origin) {
+    const force = isFromManual === true || isForceRefreshAccountData === true || bullhorn.page?.disableContactCache === true;
+    const params = new URLSearchParams({
+      phoneNumber,
+      overridingFormat: overridingFormats.join(','),
+      isExtension: String(isExtensionNumber === true),
+      isForceRefreshAccountData: String(force),
+    });
+    const result = await matchUifContact(origin, params, isToTriggerContactMatch);
+    if (!result.successful) {
+      const { rejected, errorCode, returnMessage } = result;
+      const reconnect = rejected || errorCode === 'CRM_SESSION_INVALID' || errorCode === 'CRM_SESSION_REVOKED';
+      return {
+        matched: false,
+        contactInfo: null,
+        ...(errorCode && { errorCode }),
+        returnMessage: returnMessage?.message ? returnMessage : {
+          message: t(reconnect ? 'notifications.warning.connectToCrm' : 'settings.appearance.error'),
+          messageType: 'warning',
+          ttl: 3000,
+        },
+      };
+    }
+    if (isToTriggerContactMatch) {
+      getWidgetFrameWindow().postMessage({
+        type: 'rc-adapter-trigger-contact-match',
+        phoneNumbers: [phoneNumber],
+      }, '*');
+    }
+    return { matched: true, contactInfo: result.contact, returnMessage: result.returnMessage };
+  }
+  const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as UnknownRecord;
   const forceRefreshAccountData = await shouldForceRefreshAccountData({ platformName, isFromManual, isForceRefreshAccountData });
-
   if (rcUnifiedCrmExtJwt) {
     const contactRes = await axios.get(`${serverUrl}/contact?phoneNumber=${encodeURIComponent(phoneNumber)}&overridingFormat=${encodeURIComponent(overridingFormats.toString())}&isExtension=${isExtensionNumber}&isForceRefreshAccountData=${forceRefreshAccountData ? 'true' : 'false'}`);
     if (contactRes.data?.successful === false || !Array.isArray(contactRes.data?.contact)) {

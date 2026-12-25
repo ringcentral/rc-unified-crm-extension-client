@@ -1,6 +1,7 @@
 import { sameContact } from '../../../lib/contactIdentity';
 import { t } from '../../../i18n';
 import contactCore from '../../../core/contact';
+import { selectedUif } from '../../../service/bullhornAuth';
 import { showNotification, responseMessage } from '../../../lib/util';
 
 type UnknownRecord = Record<string, any>;
@@ -27,7 +28,9 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
     const phoneNumber = data.body.phoneNumbers[0];
     const taskKey = `tempContactMatchTask-${phoneNumber}`;
     const task = ((await chrome.storage.local.get(taskKey)) as UnknownRecord)[taskKey] as UnknownRecord[];
-    if (data.body.phoneNumbers.length === 1 && Array.isArray(task)) {
+    const discardTask = Array.isArray(task) && platformName === 'bullhorn' && await selectedUif();
+    if (discardTask) await chrome.storage.local.remove(taskKey);
+    if (!discardTask && data.body.phoneNumbers.length === 1 && Array.isArray(task)) {
         const contacts = task.filter(c => !c.isNewContact);
         const cachedSearchContactKey = `rc-crm-search-contact-${phoneNumber}`;
         const storageObj = await chrome.storage.local.get(cachedSearchContactKey) as UnknownRecord;

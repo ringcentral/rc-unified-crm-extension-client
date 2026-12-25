@@ -39,7 +39,7 @@ async function read(): Promise<Session | undefined> {
   return (await storage.get(key))[key] as Session | undefined;
 }
 
-// Serialize storage changes across extension windows. Network requests run outside the lock.
+// Serialize storage changes across extension windows. Never await network I/O under the lock.
 function locked<T>(action: () => Promise<T>): Promise<T> {
   return navigator.locks.request(key, action);
 }
@@ -96,6 +96,101 @@ export async function beginUif(origin: string, oauthUrl: string, apiUrl: string)
 // Bypass shared Axios JWT injection, analytics, response logging and refresh handling.
 function request(url: string, headers: Record<string, string>, method = 'GET') {
   return fetch(url, { method, headers, credentials: 'omit', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(30000) });
+}
+
+type ContactResult = {
+  successful: boolean;
+  contact?: Platform[];
+  returnMessage?: Platform;
+  errorCode?: string;
+  rejected?: boolean;
+};
+
+// Keep the widget follow-up local to this window and OAuth attempt. The shared
+// legacy phone caches have no owner or session information.
+type ContactTask = { active: number; queued?: { id: string; result: ContactResult } };
+const contactTasks = new Map<string, ContactTask>();
+
+export async function matchUifContact(origin: string, params: URLSearchParams, triggerWidget: boolean): Promise<ContactResult> {
+  const phone = params.get('phoneNumber');
+  // A refresh supersedes outstanding lookups for this phone. Concurrent
+  // automatic lookups can still complete independently.
+  const force = params.get('isForceRefreshAccountData') === 'true';
+  const task: ContactTask = (!force && contactTasks.get(phone)) || { active: 0 };
+  task.active++;
+  contactTasks.set(phone, task);
+  try {
+    return await lookupContact(origin, params, triggerWidget);
+  } catch {
+    // Network, timeout and decoding failures do not invalidate OAuth.
+    return { successful: false };
+  } finally {
+    task.active--;
+    if (!task.active && !task.queued && contactTasks.get(phone) === task) contactTasks.delete(phone);
+  }
+}
+
+async function lookupContact(origin: string, params: URLSearchParams, triggerWidget: boolean): Promise<ContactResult> {
+  const phone = params.get('phoneNumber');
+  const task = contactTasks.get(phone);
+  const attempt = (await read())?.id;
+  if (!attempt || origin !== await selectedUif()) return { successful: false, rejected: true };
+  // Selection can overlap logout or reauthorization. Validate and use the
+  // current token in one critical section, releasing the lock before waiting.
+  const lookup = await locked(async () => {
+    const session = await read();
+    if (session?.id !== attempt || session.origin !== origin
+      || !session.owner?.trim() || session.owner !== owner() || session.exchanging
+      || typeof session.token !== 'string' || !session.token.trim()) {
+      return { successful: false, rejected: true };
+    }
+    if (contactTasks.get(phone) !== task) return { successful: false };
+    if (!triggerWidget && task.queued?.id === session.id) {
+      const { result } = task.queued;
+      delete task.queued;
+      return result;
+    }
+    return { session, pending: request(origin + '/contact?' + params, { Authorization: 'Bearer ' + session.token }) };
+  });
+  if (!('pending' in lookup)) return lookup;
+
+  const { session, pending } = lookup;
+  const response = await pending;
+  const body = await response.text();
+  let result: ContactResult;
+  if (response.status === 400 && body.trim() === 'Please go to Settings and authorize CRM platform') {
+    result = { successful: false, rejected: true };
+  } else {
+    const data = JSON.parse(body);
+    const successful = response.status === 200 && data?.successful === true
+      && Array.isArray(data.contact) && data.contact.every(row => row?.id != null);
+    result = {
+      successful,
+      contact: successful ? data.contact : undefined,
+      returnMessage: data?.returnMessage,
+      errorCode: data?.errorCode,
+    };
+  }
+  return locked(async () => {
+    const current = await read();
+    if (origin !== await selectedUif() || contactTasks.get(phone) !== task
+      || current?.id !== session.id || current.origin !== origin
+      || current.owner !== session.owner || current.owner !== owner() || !current.token || current.exchanging) {
+      return { successful: false };
+    }
+    if (result.successful) {
+      const token = response.headers.get('x-refreshed-jwt-token');
+      if (token?.trim() && current.token === session.token) await storage.set({ [key]: { ...current, token } });
+      if (contactTasks.get(phone) !== task) return { successful: false };
+      if (triggerWidget) {
+        task.queued = { id: session.id, result: structuredClone(result) };
+        setTimeout(() => {
+          if (!task.active && contactTasks.get(phone) === task) contactTasks.delete(phone);
+        }, 30000);
+      }
+    }
+    return result;
+  });
 }
 
 function notify(message: Platform) {
