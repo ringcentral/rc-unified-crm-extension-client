@@ -138,6 +138,62 @@ describe('contact and call-log match handlers', () => {
     });
   });
 
+  it.each([
+    { items: [] },
+    { items: [{ id: 7, type: 'Contact', createdDate: 123, additionalInfo: { noteActions: [] } }] },
+  ])(
+    'consumes a Bullhorn task including empty matches %#', async ({ items }) => {
+      const phone = '+14155556010';
+      seedStorage({
+        [`tempContactMatchTask-${phone}`]: items,
+        [`rc-crm-search-contact-${phone}`]: items.length ? [{ id: 7, type: 'Lead' }] : [],
+      });
+      const { handler, util, contactCore } = await loadMatchHandler(
+        '../../src/eventHandlers/rc-post-message-request/contacts/match.ts',
+      );
+      await handler.onEvent({
+        data: { requestId: 'match', body: { phoneNumbers: [phone] } },
+        manifest: manifest(), platformName: 'bullhorn',
+      });
+      expect(contactCore.getContact).not.toHaveBeenCalled();
+      expect(readStorage()[`tempContactMatchTask-${phone}`]).toBeUndefined();
+      expect(util.responseMessage).toHaveBeenCalledWith('match', { data: {
+        [phone]: items.length ? [
+          expect.objectContaining({ id: 7, contactType: 'Lead' }),
+          expect.objectContaining({ id: 7, contactType: 'Contact', createdDate: 123, additionalInfo: { noteActions: [] } }),
+        ] : [],
+      } });
+    },
+  );
+
+  it.each([
+    { status: 400, data: 'Please go to Settings and authorize CRM platform' },
+    { status: 401, data: { errorCode: 'CRM_SESSION_REVOKED', returnMessage: {
+      message: 'User session expired. Please connect again.', messageType: 'warning', ttl: 5000,
+    } } },
+  ])('replies once and schedules remaining numbers after HTTP $status', async (response) => {
+    const { handler, util } = await loadMatchHandler(
+      '../../src/eventHandlers/rc-post-message-request/contacts/match.ts',
+      { contactCore: { getContact: vi.fn().mockRejectedValue({ response }) } },
+    );
+    const remaining = ['+16505550200', '+16505550300'];
+    await handler.onEvent({
+      manifest: manifest(),
+      platformName: 'bullhorn',
+      data: { requestId: 'failed-match', body: { triggerFrom: 'manual', phoneNumbers: ['+16505550100', ...remaining] } },
+    });
+
+    expect(util.showNotification).toHaveBeenCalledWith(expect.objectContaining({
+      level: 'warning',
+      message: typeof response.data === 'string' ? 'notifications.warning.connectToCrm' : response.data.returnMessage.message,
+    }));
+    expect(util.responseMessage).toHaveBeenCalledExactlyOnceWith('failed-match', { data: {} });
+    expect(getWidgetPostMessages().map(entry => entry.message)).toEqual([
+      { type: 'rc-adapter-trigger-contact-match', phoneNumbers: remaining },
+      { type: 'rc-post-message-response', responseId: 'failed-match', response: { data: {} } },
+    ]);
+  });
+
   it('matches the first direct number and triggers remaining phone matches', async () => {
     const { handler, contactCore, util } = await loadMatchHandler(
       '../../src/eventHandlers/rc-post-message-request/contacts/match.ts',

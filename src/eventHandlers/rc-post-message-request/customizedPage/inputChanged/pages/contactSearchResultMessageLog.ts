@@ -1,3 +1,4 @@
+import { contactValue, sameContact } from '../../../../../lib/contactIdentity';
 import logPage from '../../../../../components/logPage';
 
 type UnknownRecord = Record<string, any>;
@@ -22,37 +23,39 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
   void platformInfo;
   void platform;
   if (data.body.keys.some((k: string) => k === 'contactList')) {
-    let selectedContact = data.body.page.formData.contactInfo.find((c: UnknownRecord) => c.id === data.body.formData.contactList);
+    const match = data.body.page.formData.contactInfo?.find((c: UnknownRecord) => contactValue(c, platformName) === data.body.formData.contactList);
+    if (!match) return;
     // Ensure isNewContact is not set for real contacts
-    selectedContact = { ...selectedContact };
+    const selectedContact = { ...match };
     delete selectedContact.isNewContact;
     const { cacheLogPageData } = await chrome.storage.local.get('cacheLogPageData') as { cacheLogPageData: UnknownRecord };
     const contactData = cacheLogPageData.contactInfo;
+    if (!contactData.some((c: UnknownRecord) => sameContact(c, selectedContact, platformName))) {
+      contactData.push(selectedContact);
+    }
     if (contactData.length > 0) {
       const cachedSearchContactKey = `rc-crm-search-contact-${data.body.formData?.contactPhoneNumber}`;
       const storageObj = await chrome.storage.local.get(cachedSearchContactKey) as UnknownRecord;
       const contactArr = storageObj[cachedSearchContactKey] || [];
-      if (!contactArr.some((c: UnknownRecord) => c.id === selectedContact.id)) {
+      if (!contactArr.some((c: UnknownRecord) => sameContact(c, selectedContact, platformName))) {
         contactArr.push(selectedContact);
       }
       await chrome.storage.local.set({ [cachedSearchContactKey]: contactArr });
     }
-    if (!contactData.some((c: UnknownRecord) => c.id === selectedContact.id)) {
-      contactData.push(selectedContact);
-    }
-    const initialLogPage = logPage.getLogPageRender({ ...cacheLogPageData, contactInfo: contactData.map(withoutNewContact) });
+    const logContacts = platformName === 'bullhorn' ? contactData : contactData.map(withoutNewContact);
+    const initialLogPage = logPage.getLogPageRender({ ...cacheLogPageData, contactInfo: logContacts });
     const cachedLogPage = logPage.getUpdatedLogPageRender({
       manifest,
       platformName,
-      logType: 'Call',
+      logType: platformName === 'bullhorn' ? 'Message' : 'Call',
       updateData: {
         page: initialLogPage,
         formData: {
           ...initialLogPage.formData,
-          contact: selectedContact.id,
+          contact: contactValue(selectedContact, platformName),
           contactType: selectedContact.type,
           contactName: selectedContact.name,
-          contactInfo: contactData.map(withoutNewContact),
+          contactInfo: logContacts,
           returnToHistoryPage: true,
         },
         keys: ['contact'],

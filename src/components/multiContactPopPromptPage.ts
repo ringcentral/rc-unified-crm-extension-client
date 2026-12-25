@@ -1,14 +1,15 @@
+import { contactValue } from '../lib/contactIdentity';
 import { t } from '../i18n';
 
 type UnknownRecord = Record<string, any>;
 
-function getMultiContactPopPromptPageRender({ contactInfo, searchWord }: UnknownRecord): UnknownRecord {
-    const filteredContactInfo = searchWord ? contactInfo.filter(c => c.name.toLowerCase().includes(searchWord.toLowerCase()) || c.id.toString().toLowerCase().includes(searchWord.toLowerCase())) : contactInfo;
+function getMultiContactPopPromptPageRender({ contactInfo, searchWord, platformName }: UnknownRecord): UnknownRecord {
+    const filteredContactInfo = searchWord ? contactInfo.filter(c => String(c.name ?? '').toLowerCase().includes(searchWord.toLowerCase()) || String(c.id ?? '').toLowerCase().includes(searchWord.toLowerCase())) : contactInfo;
     const filteredContactList = [];
     for (const c of filteredContactInfo) {
         filteredContactList.push({
-            const: c.id,
-            title: c.name,
+            const: contactValue(c, platformName),
+            title: c.name ?? String(c.id),
             description: `${c.type} - ${c.id}`
         })
     }

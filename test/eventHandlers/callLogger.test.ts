@@ -1668,6 +1668,22 @@ describe('callLogger createLog', () => {
 });
 
 describe('callLogger logForm', () => {
+  it('passes the original Bullhorn ID to the call log and scheduled callback', async () => {
+    seedStorage({ userSettings: {} });
+    const { logForm, logCore } = await loadLogForm();
+    await logForm.onEvent({
+      ...context, platformName: 'bullhorn', manifest: { ...manifest(), platforms: { bullhorn: {} } },
+      contactPhoneNumber: '+16505550100',
+      data: eventFor({ formData: {
+        triggerType: 'createLog', contact: '["Contact",7]', contactType: 'Contact', contactName: 'Jane',
+        newContactName: '', newContactType: '', scheduleCallback: true, callbackDateTime: '2026-07-04T10:00:00',
+      } }),
+    });
+    const contact = expect.objectContaining({ contactId: 7, contactType: 'Contact', contactName: 'Jane' });
+    expect(logCore.addLog).toHaveBeenCalledWith(contact);
+    expect(axios.post).toHaveBeenCalledWith(expect.stringContaining('/calldown?'), contact);
+  });
+
   it('rejects a new log from a provisional RingEX form before creating a contact', async () => {
     seedStorage({ userSettings: {}, implementedInterfaces: { upsertCallDisposition: true } });
     const { logForm, contactCore, logCore, dispositionCore, util } = await loadLogForm();

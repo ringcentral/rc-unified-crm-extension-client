@@ -1,3 +1,5 @@
+import { contactValue } from '../lib/contactIdentity';
+import { t } from '../i18n';
 import axios from 'axios';
 import { showNotification } from '../lib/util';
 
@@ -14,6 +16,7 @@ interface CustomContactSearchOptions {
 interface CustomContactSearchDataOptions {
   serverUrl: string;
   platform?: unknown;
+  platformName?: string;
   contactSearch?: string;
   pageId: string;
   contactPhoneNumber?: unknown;
@@ -37,8 +40,10 @@ interface ContactInfo extends UnknownRecord {
 }
 
 interface ContactSearchResponse {
-  contact: ContactInfo[];
-  returnMessage: {
+  successful?: boolean;
+  contact?: ContactInfo[];
+  returnMessage?: {
+    details?: unknown[];
     messageType: string;
     message: string;
     ttl: number;
@@ -102,7 +107,7 @@ export function getCustomContactSearch({
 
 export async function getCustomContactSearchData({
   serverUrl,
-  platform,
+  platformName,
   contactSearch,
   pageId,
   contactPhoneNumber,
@@ -110,7 +115,6 @@ export async function getCustomContactSearchData({
   emailMandatoryInAttendee,
   formData = {},
 }: CustomContactSearchDataOptions) {
-  void platform;
   const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as {
     rcUnifiedCrmExtJwt?: string;
   };
@@ -129,13 +133,30 @@ export async function getCustomContactSearchData({
       Authorization: `Bearer ${rcUnifiedCrmExtJwt}`,
     };
   }
-  const contactRes = await axios.get(`${serverUrl}/custom/contact/search`, requestConfig);
-  const data = contactRes.data as ContactSearchResponse;
-  if (data.contact.length === 0) {
+  let data: ContactSearchResponse;
+  try {
+    const response = await axios.get(`${serverUrl}/custom/contact/search`, requestConfig);
+    data = response.data ?? {};
+  } catch (error) {
+    // The popup interceptor handles session cleanup and reconnection.
+    const response = (error as { response?: { status?: number; data?: ContactSearchResponse } })?.response;
+    const warning = response?.data?.returnMessage;
+    const authError = response?.status === 400 || response?.status === 401;
     showNotification({
-      level: data.returnMessage.messageType,
-      message: data.returnMessage.message,
-      ttl: data.returnMessage.ttl,
+      level: warning?.messageType ?? 'warning',
+      message: warning?.message || t(authError ? 'notifications.warning.connectToCrm' : 'settings.appearance.error'),
+      ttl: warning?.ttl ?? 3000,
+      details: warning?.details,
+    });
+    return;
+  }
+  if (data.successful === false || !Array.isArray(data.contact) || !data.contact.length) {
+    const warning = data.returnMessage;
+    showNotification({
+      level: warning?.messageType ?? 'warning',
+      message: warning?.message || t('notifications.warning.noContactFound'),
+      ttl: warning?.ttl ?? 3000,
+      details: warning?.details,
     });
   } else {
     const contactInfo = data.contact;
@@ -149,8 +170,8 @@ export async function getCustomContactSearchData({
         disabledContactIds.push(String(c.id));
       }
       filteredContactList.push({
-        const: c.id,
-        title: c.name,
+        const: appointment ? c.id : contactValue(c, platformName),
+        title: c.name ?? String(c.id),
         description: `${c.type} - ${c.id}${missingEmail ? ' (No email address)' : ''}`,
       });
     }

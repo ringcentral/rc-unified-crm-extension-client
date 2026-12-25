@@ -16,19 +16,26 @@ function getWidgetFrameWindow(): Window {
 
 export async function onEvent({ data, manifest, platformInfo, platformName, platform }: EventOptions): Promise<void> {
   void platformInfo;
-  void platformName;
   window.postMessage({ type: 'rc-log-modal-loading-on' }, '*');
-  const contactNameToBeSearch = data.body.button.formData.contactNameToSearch;
-  const customContactSearchRes = await contactSearch.getCustomContactSearchData({ serverUrl: manifest.serverUrl, platform, contactSearch: contactNameToBeSearch, pageId: 'contactSearchResultMessageLog', contactPhoneNumber: data.body.button.formData?.contactPhoneNumber });
-  getWidgetFrameWindow().postMessage({
-    type: 'rc-adapter-register-customized-page',
-    page: customContactSearchRes,
-  });
-  getWidgetFrameWindow().postMessage({
-    type: 'rc-adapter-navigate-to',
-    path: `/customized/${customContactSearchRes.id}`,
-  }, '*');
-  window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
+  try {
+    const { contactNameToSearch, contactPhoneNumber } = data.body.button.formData;
+    const page = await contactSearch.getCustomContactSearchData({
+      serverUrl: manifest.serverUrl,
+      platform,
+      ...(platformName === 'bullhorn' && { platformName }),
+      contactSearch: contactNameToSearch,
+      pageId: 'contactSearchResultMessageLog',
+      contactPhoneNumber,
+    });
+    if (!page?.id) return;
+    getWidgetFrameWindow().postMessage({ type: 'rc-adapter-register-customized-page', page });
+    getWidgetFrameWindow().postMessage({
+      type: 'rc-adapter-navigate-to',
+      path: `/customized/${page.id}`,
+    }, '*');
+  } finally {
+    window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
+  }
 }
 
 export default {

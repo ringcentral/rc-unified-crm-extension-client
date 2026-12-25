@@ -344,6 +344,32 @@ describe('logPageUtils', () => {
 });
 
 describe('logPage', () => {
+  it.each(['Call', 'Message'])('switches same-ID Bullhorn contacts both ways in the %s form', async logType => {
+    const logPage = await loadLogPage();
+    const options = {
+      manifest: { platforms: { bullhorn: manifest().platforms.salesforce } },
+      platformName: 'bullhorn', logType,
+    };
+    let page = logPage.getLogPageRender({
+      ...options, triggerType: logType === 'Call' ? 'createLog' : 'manual', logInfo: {},
+      contactInfo: [
+        existingContact({ id: 7, type: 'Contact', name: 'Jane' }),
+        existingContact({ id: 7, type: 'Lead', name: 'Alex' }),
+      ],
+    });
+    const [contact, lead] = page.schema.properties.contact.oneOf;
+    expect(contact.const).not.toBe(lead.const);
+    expect(page.formData.contact).toBe(contact.const);
+    for (const option of [lead, contact, lead]) {
+      page = logPage.getUpdatedLogPageRender({
+        ...options, updateData: { keys: ['contact'], page, formData: { ...page.formData, contact: option.const } },
+      });
+      expect(page.formData).toMatchObject({
+        contact: option.const, contactType: option.type, contactName: option.title,
+      });
+    }
+  });
+
   beforeEach(() => {
     vi.mocked(logCore.getConflictContentFromUnresolvedLog).mockReset();
   });
@@ -1097,6 +1123,28 @@ describe('logPage', () => {
 });
 
 describe('groupLogPage', () => {
+  it('resolves Bullhorn section selections to raw IDs and keeps create and search actions intact', async () => {
+    const group = await loadGroupLogPage();
+    const options = { platformName: 'bullhorn', manifest: { platforms: { bullhorn: manifest().platforms.salesforce } } };
+    const page = group.getGroupLogPageRender({
+      ...options, useContactSearch: true, correspondentsData: {
+        '+16505550100': [
+          existingContact({ id: '7', type: 'Contact' }),
+          existingContact({ id: '7', type: 'Lead', name: 'Alex' }),
+          { ...newContact(), id: 'createNewContact' },
+        ],
+      },
+    });
+    const choices = page.schema.properties.section_0.properties.contact.oneOf;
+    expect(choices.map(c => c.const)).toEqual(['["Contact","7"]', '["Lead","7"]', 'createNewContact', 'searchContact']);
+    page.formData.section_0.contact = choices[1].const;
+    const updated = group.getUpdatedGroupLogPageRender({
+      ...options, updateData: { keys: ['section_0', 'contact'], page, formData: page.formData },
+    });
+    expect(group.collectGroupLogFormData(updated.formData, options.manifest, options.platformName)[0])
+      .toMatchObject({ contact: '7', contactType: 'Lead', contactName: 'Alex' });
+  });
+
   it('renders an empty group form when no correspondent data is available', async () => {
     const groupLogPage = await loadGroupLogPage();
 

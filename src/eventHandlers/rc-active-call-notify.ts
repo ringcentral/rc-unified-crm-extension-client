@@ -50,15 +50,21 @@ export async function onEvent({ data, popupContext }: EventOptions): Promise<voi
   void callContactMatched;
   void callLogContactMatchMessage;
   const callMatchedContact = contactInfo ?? [];
-  const callLogSubject = data.call.direction === 'Inbound' ?
-    `Inbound Call from ${callMatchedContact[0]?.name ?? ''}` :
-    `Outbound Call to ${callMatchedContact[0]?.name ?? ''}`;
+  const inbound = data.call.direction === 'Inbound';
+  const bullhornCaller = inbound && platformName === 'bullhorn';
+  const candidates = bullhornCaller
+    ? callMatchedContact.filter((contact: UnknownRecord) => !contact.isNewContact && contact.id !== 'createNewContact')
+    : callMatchedContact;
+  const callerName = bullhornCaller && candidates.length !== 1 ? undefined : candidates[0]?.name;
+  const callLogSubject = inbound
+    ? (bullhornCaller && !callerName ? 'Inbound Call' : `Inbound Call from ${callerName ?? ''}`)
+    : `Outbound Call to ${callerName ?? ''}`;
   const incomingCallMessagePayload = {
     callId: data.call.telephonySessionId ?? data.call.sessionId,
     telephonySessionId: data.call.telephonySessionId,
     sessionId: data.call.sessionId,
     phoneNumber: contactPhoneNumber,
-    callerName: callMatchedContact[0]?.name,
+    callerName,
   };
   switch (data.call.telephonyStatus) {
     case 'CallConnected':

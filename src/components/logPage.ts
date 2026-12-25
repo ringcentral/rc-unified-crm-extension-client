@@ -8,7 +8,7 @@ import { buildContactOptions, buildAdditionalFieldsSchema, buildContactWarningFi
 type UnknownRecord = Record<string, any>;
 
 function getLogPageRender({ id, manifest, logType, triggerType, platformName, direction, contactInfo, logInfo, loggedContactId, isUnresolved, contactPhoneNumber, useContactSearch }: UnknownRecord): UnknownRecord {
-    const contactList = buildContactOptions(contactInfo, useContactSearch);
+    const contactList = buildContactOptions(contactInfo, useContactSearch, triggerType === 'editLog' ? undefined : platformName);
     const defaultContact = contactList.some(c => c.toNumberEntity) ? contactList.find(c => c.toNumberEntity) : (contactList[0] ?? null);
     const hasOnlyContactSearch = contactList.length === 1 && defaultContact.const === 'searchContact';
     const defaultContactName = hasOnlyContactSearch ? '' : (defaultContact?.title ?? '');
