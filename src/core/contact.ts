@@ -5,7 +5,7 @@ import { showNotification } from '../lib/util';
 import multiContactPopPromptPage from '../components/multiContactPopPromptPage';
 import { t } from '../i18n';
 import { getManifest } from '../service/manifestService';
-import { matchUifContact, uifOrigin } from '../service/bullhornAuth';
+import { createUifContact, matchUifContact, uifOrigin } from '../service/bullhornAuth';
 import { isSafeHttpUrl, renderUrlTemplate } from '../lib/urlTemplate';
 import { getPageAccountDataFields, getPlatformAccountDataKeys } from '../lib/accountData';
 import adminCore from './admin';
@@ -139,10 +139,13 @@ export async function getContact({
   isForceRefresh = false,
   isForceRefreshAccountData = false,
   isToTriggerContactMatch = true,
+  widgetMatch = false,
+  contactSession,
 }: UnknownRecord): Promise<UnknownRecord> {
   const bullhorn = platformName === 'bullhorn' && process.env.BULLHORN_UIF_ORIGIN
     ? (await getManifest() as UnknownRecord)?.platforms?.bullhorn : undefined;
   const origin = uifOrigin(platformName, bullhorn);
+  if (contactSession && contactSession.origin !== origin) return contactFailure({});
   if (!origin && !isForceRefresh) {
     const cachedContact = getLocalCachedContact({ phoneNumber, platformName });
     if (cachedContact.length > 0) {
@@ -177,20 +180,9 @@ export async function getContact({
       isExtension: String(isExtensionNumber === true),
       isForceRefreshAccountData: String(force),
     });
-    const result = await matchUifContact(origin, params, isToTriggerContactMatch);
+    const result = await matchUifContact(origin, params, isToTriggerContactMatch, widgetMatch, contactSession);
     if (!result.successful) {
-      const { rejected, errorCode, returnMessage } = result;
-      const reconnect = rejected || errorCode === 'CRM_SESSION_INVALID' || errorCode === 'CRM_SESSION_REVOKED';
-      return {
-        matched: false,
-        contactInfo: null,
-        ...(errorCode && { errorCode }),
-        returnMessage: returnMessage?.message ? returnMessage : {
-          message: t(reconnect ? 'notifications.warning.connectToCrm' : 'settings.appearance.error'),
-          messageType: 'warning',
-          ttl: 3000,
-        },
-      };
+      return contactFailure(result);
     }
     if (isToTriggerContactMatch) {
       getWidgetFrameWindow().postMessage({
@@ -259,7 +251,40 @@ export async function getContact({
   }
 }
 
-export async function createContact({ serverUrl, phoneNumber, newContactName, newContactType, additionalSubmission }: UnknownRecord): Promise<UnknownRecord> {
+function contactFailure(result: UnknownRecord): UnknownRecord {
+  const { rejected, errorCode, returnMessage } = result;
+  const reconnect = rejected || errorCode === 'CRM_SESSION_INVALID' || errorCode === 'CRM_SESSION_REVOKED';
+  return {
+    matched: false,
+    contactInfo: null,
+    ...(errorCode && { errorCode }),
+    returnMessage: returnMessage?.message ? returnMessage : {
+      message: t(reconnect ? 'notifications.warning.connectToCrm' : 'settings.appearance.error'),
+      messageType: 'warning',
+      ttl: 3000,
+    },
+  };
+}
+
+export async function createContact({ contactSession, platformName, serverUrl, phoneNumber, newContactName, newContactType, additionalSubmission }: UnknownRecord): Promise<UnknownRecord> {
+  if (process.env.BULLHORN_UIF_ORIGIN && platformName) {
+    const info = (await chrome.storage.local.get('platform-info'))['platform-info'] as UnknownRecord;
+    if (info?.platformName && info.platformName !== platformName) return contactFailure({});
+    const platform = platformName === 'bullhorn' ? (await getManifest() as UnknownRecord)?.platforms?.bullhorn : undefined;
+    const origin = uifOrigin(platformName, platform);
+    if (contactSession && contactSession.origin !== origin) return contactFailure({});
+    if (origin) {
+      if (typeof phoneNumber !== 'string' || typeof newContactName !== 'string'
+        || !['Lead', 'Candidate', 'Contact'].includes(newContactType)) return contactFailure({});
+      const result = await createUifContact(origin, {
+        phoneNumber, newContactName, newContactType, additionalSubmission: { status: additionalSubmission?.status },
+      }, contactSession);
+      if (!result.successful) return contactFailure(result);
+      getWidgetFrameWindow().postMessage({ type: 'rc-adapter-trigger-contact-match', phoneNumbers: [phoneNumber] }, '*');
+      analytics.createNewContact();
+      return { matched: true, contactInfo: result.contact[0], returnMessage: result.returnMessage };
+    }
+  }
   const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as UnknownRecord;
   if (rcUnifiedCrmExtJwt) {
     const contactRes = await axios.post(
@@ -271,6 +296,9 @@ export async function createContact({ serverUrl, phoneNumber, newContactName, ne
         additionalSubmission,
       },
     );
+    if (contactRes.data?.successful === false || !contactRes.data?.contact?.id) {
+      return contactFailure(contactRes.data ?? {});
+    }
     const tempContactMatchTask: UnknownRecord = {};
     tempContactMatchTask[`tempContactMatchTask-${phoneNumber}`] = [
       {

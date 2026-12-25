@@ -101,7 +101,7 @@ describe('contact core', () => {
     const origin = 'https://cae.example';
     const phone = '+14155556010';
     const session = { origin, id: 'attempt', owner: '123', token: 'callback-jwt' };
-    const options = { platformName: 'bullhorn', phoneNumber: phone, isToTriggerContactMatch: false };
+    const options = { platformName: 'bullhorn', phoneNumber: phone, isToTriggerContactMatch: false, widgetMatch: true };
     const platform = { ...manifest().platforms.bullhorn, auth: { type: 'oauth' } };
     const row = { id: 7, type: 'Candidate', name: 'Jane', createdDate: 12, mostRecentActivityDate: 34,
       phone, additionalInfo: { noteActions: ['Call'] } };
@@ -251,6 +251,136 @@ describe('contact core', () => {
       expect(readStorage().bullhornUifSession).toEqual(session);
     });
 
+    const creation = { platformName: 'bullhorn', phoneNumber: '+14155556051', newContactName: 'Taylor Lead',
+      newContactType: 'Lead', additionalSubmission: { status: 'New', unrelated: true } };
+    const created = { successful: true, contact: { id: 84651, name: 'Taylor Lead', additionalInfo: null },
+      returnMessage: { message: 'Lead created.', messageType: 'success', ttl: 2000 } };
+
+    it('posts once with the isolated JWT and hands the record to one widget match', async () => {
+      const core = await loadContactCore();
+      http.mockResolvedValueOnce(Response.json(created, { headers })).mockResolvedValueOnce(Response.json(success));
+      const phoneNumber = creation.phoneNumber;
+      expect(await core.createContact(creation)).toEqual({ matched: true, returnMessage: created.returnMessage,
+        contactInfo: { ...created.contact, type: 'Lead', phone: phoneNumber } });
+      const [url, config] = http.mock.calls[0];
+      expect(url).toBe(origin + '/contact');
+      expect(config).toMatchObject({ method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store' });
+      expect(config.headers).toEqual({ Authorization: 'Bearer callback-jwt', 'Content-Type': 'application/json' });
+      expect(JSON.parse(config.body)).toEqual({ phoneNumber, newContactName: 'Taylor Lead',
+        newContactType: 'Lead', additionalSubmission: { status: 'New' } });
+      expect(readStorage().bullhornUifSession.token).toBe('renewed');
+      expect(readStorage().rcUnifiedCrmExtJwt).toBeUndefined();
+      expect(readStorage()['tempContactMatchTask-' + phoneNumber]).toBeUndefined();
+      expect(analytics.createNewContact).toHaveBeenCalledTimes(1);
+      expect(getWidgetPostMessages()).toHaveLength(1);
+      const { onEvent } = await import('../../src/eventHandlers/rc-post-message-request/contacts/match');
+      const event = { platformName: 'bullhorn', manifest: manifest(),
+        data: { requestId: 'created', body: { phoneNumbers: [phoneNumber] } } };
+      await onEvent(event);
+      expect(responseMessage).toHaveBeenCalledWith('created', { data: { [phoneNumber]: [
+        expect.objectContaining({ ...created.contact, contactType: 'Lead' }),
+      ] } });
+      expect(http).toHaveBeenCalledTimes(1);
+      await onEvent(event);
+      expect(http.mock.calls[1][1].method).toBe('GET');
+      expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it('keeps a queued creation for the widget when a calldown looks up the same phone', async () => {
+      const core = await loadContactCore();
+      const phoneNumber = creation.phoneNumber;
+      http.mockResolvedValueOnce(Response.json(created)).mockResolvedValueOnce(Response.json(success));
+      await core.createContact(creation);
+      expect(await core.getContact({ platformName: 'bullhorn', phoneNumber, isToTriggerContactMatch: false,
+        isForceRefreshAccountData: true })).toMatchObject({ contactInfo: [row] });
+      expect(await core.getContact({ ...options, phoneNumber })).toMatchObject({ contactInfo: [created.contact] });
+      expect(http.mock.calls.map(([, config]) => config.method)).toEqual(['POST', 'GET']);
+    });
+
+    it.each(['owner', 'id'])('checks the group %s inside the dispatch lock', async change => {
+      const core = await loadContactCore();
+      const { captureContactSession } = await import('../../src/service/bullhornAuth');
+      const contactSession = await captureContactSession(origin);
+      vi.stubGlobal('navigator', { locks: { request: (_, run) => {
+        const replacement = { ...session, [change]: 'replacement' };
+        localStorage.setItem('sdk-rc-widgetplatform', JSON.stringify({ owner_id: replacement.owner }));
+        seedStorage({ bullhornUifSession: replacement });
+        return run();
+      } } });
+      expect(await core.createContact({ ...creation, contactSession })).toMatchObject({ matched: false });
+      expect(http).not.toHaveBeenCalled();
+      expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it('rejects missing sessions and changed selection before dispatch even with a legacy JWT', async () => {
+      const core = await loadContactCore();
+      seedStorage({ rcUnifiedCrmExtJwt: 'legacy', bullhornUifSession: undefined });
+      expect(await core.createContact(creation)).toMatchObject({ matched: false });
+      seedStorage({ bullhornUifSession: session, 'platform-info': { platformName: 'other' } });
+      expect(await core.createContact(creation)).toMatchObject({ matched: false });
+      expect(http).not.toHaveBeenCalled();
+      expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it.each(['timeout', '404', '405', 'missing id', 'blank id', 'invalid JWT', 'revoked', 'provider'])(
+      'does not replay or publish creation on %s', async failure => {
+        const core = await loadContactCore();
+        seedStorage({ rcUnifiedCrmExtJwt: 'legacy' });
+        const warning = { message: 'Warning', messageType: 'warning', ttl: 5000, details: [{ title: 'Details' }] };
+        http.mockImplementationOnce(async () => {
+          if (failure === 'timeout') throw new Error('timeout');
+          if (failure === '404' || failure === '405') return new Response('old server', { status: Number(failure) });
+          if (failure === 'invalid JWT') return new Response('Please go to Settings and authorize CRM platform', { status: 400 });
+          if (failure === 'revoked' || failure === 'provider') return Response.json({ successful: false,
+            errorCode: failure === 'revoked' ? 'CRM_SESSION_REVOKED' : undefined, returnMessage: warning },
+          { status: failure === 'revoked' ? 401 : 200, headers });
+          return Response.json({ ...created, contact: { name: 'Taylor Lead', id: failure === 'blank id' ? ' ' : undefined } }, { headers });
+        });
+        const result = await core.createContact(creation);
+        expect(result).toMatchObject({ matched: false, contactInfo: null, returnMessage: { messageType: 'warning' } });
+        if (failure === 'invalid JWT') expect(result.returnMessage.message).toBe('notifications.warning.connectToCrm');
+        if (failure === 'revoked') expect(result.errorCode).toBe('CRM_SESSION_REVOKED');
+        if (failure === 'provider') expect(result.returnMessage).toEqual(warning);
+        expect(http).toHaveBeenCalledTimes(1);
+        expect(axios.post).not.toHaveBeenCalled();
+        expect(analytics.createNewContact).not.toHaveBeenCalled();
+        expect(getWidgetPostMessages()).toHaveLength(0);
+        expect(readStorage().bullhornUifSession).toEqual(session);
+      });
+
+    it.each(['logout', 'switch', 'rotation', 'owner', 'exchange'])('checks pending creation after %s', async change => {
+      const core = await loadContactCore();
+      http.mockImplementationOnce(() => {
+        if (change === 'logout') seedStorage({ bullhornUifSession: undefined });
+        if (change === 'switch') seedStorage({ 'platform-info': { platformName: 'other' } });
+        if (change === 'owner') localStorage.setItem('sdk-rc-widgetplatform', '{}');
+        if (change === 'exchange') seedStorage({ bullhornUifSession: { ...session, exchanging: true } });
+        if (change === 'rotation') seedStorage({ bullhornUifSession: { ...session, token: 'newer' } });
+        return Response.json(created, { headers });
+      });
+      const result = await core.createContact({ ...creation, additionalSubmission: {} });
+      expect(JSON.parse(http.mock.calls[0][1].body).additionalSubmission).toEqual({});
+      expect(result.matched).toBe(change === 'rotation');
+      expect(readStorage().bullhornUifSession?.token).not.toBe('renewed');
+      expect(getWidgetPostMessages()).toHaveLength(change === 'rotation' ? 1 : 0);
+    });
+
+    it('supersedes an outstanding lookup and rejects unsupported types before writing', async () => {
+      const core = await loadContactCore();
+      expect(await core.createContact({ ...creation, newContactType: 'lead' })).toMatchObject({ matched: false });
+      let finish: (value: Response) => void;
+      http.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+        .mockResolvedValueOnce(Response.json(created));
+      const pending = core.getContact({ ...options, isToTriggerContactMatch: true });
+      await vi.waitFor(() => expect(http).toHaveBeenCalledTimes(1));
+      await core.createContact({ ...creation, phoneNumber: phone });
+      finish(Response.json(success, { headers }));
+      expect(await pending).toMatchObject({ matched: false });
+      expect(await core.getContact(options)).toMatchObject({ contactInfo: [created.contact] });
+      expect(http).toHaveBeenCalledTimes(2);
+      expect(readStorage().bullhornUifSession).toEqual(session);
+    });
+
     it('uses the legacy route for admin-managed Bullhorn with UIF configured', async () => {
       vi.mocked(getManifest).mockResolvedValue({ platforms: { bullhorn: {
         auth: { type: 'oauth', oauth: { adminManaged: { enabled: true } } },
@@ -259,6 +389,11 @@ describe('contact core', () => {
       vi.mocked(axios.get).mockResolvedValueOnce({ data: success });
       const core = await loadContactCore();
       expect(await core.getContact({ ...options, serverUrl: manifest().serverUrl })).toMatchObject({ matched: true });
+      vi.mocked(axios.post).mockResolvedValueOnce({ data: created });
+      expect(await core.createContact({ ...creation, serverUrl: manifest().serverUrl })).toMatchObject({ matched: true });
+      expect(axios.post).toHaveBeenCalledWith('https://server.example/contact', expect.objectContaining({
+        additionalSubmission: creation.additionalSubmission,
+      }));
       expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('https://server.example/contact?'));
       expect(http).not.toHaveBeenCalled();
     });

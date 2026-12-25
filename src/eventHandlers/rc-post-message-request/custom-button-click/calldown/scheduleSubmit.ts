@@ -1,3 +1,4 @@
+import { uifOrigin } from '../../../../service/bullhornAuth';
 import contactCore from '../../../../core/contact';
 import { showNotification, cacheCalldownContact } from '../../../../lib/util';
 import axios from 'axios';
@@ -35,8 +36,7 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
   if (contact === 'newContact' && newContactName && newContactName.trim() !== '') {
     const ct = manifest.platforms[platformName as string]?.contactTypes || [];
     const selectedType = (btn.formData && btn.formData.newContactType) || (ct[0]?.value || '');
-    const created = await contactCore.createContact({ serverUrl: manifest.serverUrl, phoneNumber: phone, newContactName, newContactType: selectedType, additionalSubmission: {} });
-    console.log({ message: 'created', created });
+    const created = await contactCore.createContact({ platformName, serverUrl: manifest.serverUrl, phoneNumber: phone, newContactName, newContactType: selectedType, additionalSubmission: {} });
     if (created?.contactInfo?.id) {
       contactIdToUse = created.contactInfo.id;
       showNotification({ level: 'success', message: 'Contact created', ttl: 3000 });
@@ -56,17 +56,21 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
       });
 
       showNotification({ level: 'success', message: isEditMode ? 'Schedule updated successfully' : 'Added to Call Back list', ttl: 3000 });
-      getWidgetFrameWindow().postMessage({
-        type: 'rc-adapter-trigger-contact-match',
-        phoneNumbers: [phone],
-      }, '*');
+      // The UIF creation already triggered its single queued widget match.
+      if (!uifOrigin(platformName, manifest.platforms[platformName])) {
+        getWidgetFrameWindow().postMessage({
+          type: 'rc-adapter-trigger-contact-match',
+          phoneNumbers: [phone],
+        }, '*');
+      }
 
       const { userSettings } = await chrome.storage.local.get('userSettings') as { userSettings?: UnknownRecord };
       const calldownPageRender = await calldownPage.getCalldownPageWithRecords({ manifest, filterStatus: 'All', userSettings });
       getWidgetFrameWindow().postMessage({ type: 'rc-adapter-register-customized-page', page: calldownPageRender }, '*');
       getWidgetFrameWindow().postMessage({ type: 'rc-adapter-navigate-to', path: 'goBack' }, '*');
     } else {
-      showNotification({ level: 'warning', message: 'Contact creation failed', ttl: 3000 });
+      const warning = created?.returnMessage;
+      showNotification({ level: 'warning', message: warning?.message ?? 'Contact creation failed', ttl: warning?.ttl ?? 3000, details: warning?.details });
     }
   }
   else {

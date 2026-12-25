@@ -94,8 +94,24 @@ export async function beginUif(origin: string, oauthUrl: string, apiUrl: string)
 }
 
 // Bypass shared Axios JWT injection, analytics, response logging and refresh handling.
-function request(url: string, headers: Record<string, string>, method = 'GET') {
-  return fetch(url, { method, headers, credentials: 'omit', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(30000) });
+function request(url: string, headers: Record<string, string>, method = 'GET', body?: string) {
+  return fetch(url, { method, headers, body, credentials: 'omit', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(30000) });
+}
+
+type ContactSession = Pick<Session, 'origin' | 'owner' | 'id'>;
+
+export async function captureContactSession(origin: string): Promise<ContactSession> {
+  const initialOwner = owner();
+  const session = await read();
+  return { origin, owner: initialOwner, id: session && usableSession(session, origin) ? session.id : '' };
+}
+
+function matchesBinding(binding: ContactSession, session: Session): boolean {
+  return !!binding.id && binding.id === session?.id && binding.owner === session.owner && usableSession(session, binding.origin);
+}
+
+export async function contactSessionCurrent(binding: ContactSession): Promise<boolean> {
+  return binding.origin === await selectedUif() && matchesBinding(binding, await read());
 }
 
 type ContactResult = {
@@ -108,19 +124,22 @@ type ContactResult = {
 
 // Keep the widget follow-up local to this window and OAuth attempt. The shared
 // legacy phone caches have no owner or session information.
-type ContactTask = { active: number; queued?: { id: string; result: ContactResult } };
+type ContactTask = { active: number; queued?: { created: boolean; id: string; result: ContactResult } };
 const contactTasks = new Map<string, ContactTask>();
 
-export async function matchUifContact(origin: string, params: URLSearchParams, triggerWidget: boolean): Promise<ContactResult> {
+export async function matchUifContact(origin: string, params: URLSearchParams, triggerWidget: boolean,
+  widgetMatch = false, binding?: ContactSession): Promise<ContactResult> {
   const phone = params.get('phoneNumber');
   // A refresh supersedes outstanding lookups for this phone. Concurrent
   // automatic lookups can still complete independently.
   const force = params.get('isForceRefreshAccountData') === 'true';
-  const task: ContactTask = (!force && contactTasks.get(phone)) || { active: 0 };
+  const previous = contactTasks.get(phone);
+  const preserveCreation = !triggerWidget && previous?.queued?.created;
+  const task: ContactTask = previous && (!force || preserveCreation) ? previous : { active: 0 };
   task.active++;
   contactTasks.set(phone, task);
   try {
-    return await lookupContact(origin, params, triggerWidget);
+    return await contactRequest(origin, phone, triggerWidget, { params, task, widgetMatch }, binding);
   } catch {
     // Network, timeout and decoding failures do not invalidate OAuth.
     return { successful: false };
@@ -130,31 +149,54 @@ export async function matchUifContact(origin: string, params: URLSearchParams, t
   }
 }
 
-async function lookupContact(origin: string, params: URLSearchParams, triggerWidget: boolean): Promise<ContactResult> {
-  const phone = params.get('phoneNumber');
-  const task = contactTasks.get(phone);
-  const attempt = (await read())?.id;
-  if (!attempt || origin !== await selectedUif()) return { successful: false, rejected: true };
+type Creation = { phoneNumber: string; newContactName: string; newContactType: string; additionalSubmission: { status?: unknown } };
+
+export async function createUifContact(origin: string, creation: Creation, binding?: ContactSession): Promise<ContactResult> {
+  try {
+    return await contactRequest(origin, creation.phoneNumber, true, { creation }, binding);
+  } catch {
+    // A failed response may follow a committed write. Never replay it.
+    return { successful: false };
+  }
+}
+
+function usableSession(session: Session, origin: string): boolean {
+  return session.origin === origin && !!session.owner?.trim() && session.owner === owner()
+    && !session.exchanging && typeof session.token === 'string' && !!session.token.trim();
+}
+
+async function contactRequest(origin: string, phone: string, triggerWidget: boolean,
+  input: { params: URLSearchParams; task: ContactTask; widgetMatch: boolean } | { creation: Creation }, binding?: ContactSession): Promise<ContactResult> {
+  const task = 'task' in input ? input.task : undefined;
+  const attempt = binding ? binding.id : (await read())?.id;
+  if (typeof attempt !== 'string' || !attempt.trim() || (task && origin !== await selectedUif())) {
+    return { successful: false, rejected: true };
+  }
   // Selection can overlap logout or reauthorization. Validate and use the
   // current token in one critical section, releasing the lock before waiting.
-  const lookup = await locked(async () => {
+  const dispatch = await locked(async () => {
+    if ('creation' in input && origin !== await selectedUif()) return { successful: false };
     const session = await read();
-    if (session?.id !== attempt || session.origin !== origin
-      || !session.owner?.trim() || session.owner !== owner() || session.exchanging
-      || typeof session.token !== 'string' || !session.token.trim()) {
+    if (session?.id !== attempt || !usableSession(session, origin) || (binding && !matchesBinding(binding, session))) {
       return { successful: false, rejected: true };
     }
+    const headers = { Authorization: 'Bearer ' + session.token };
+    if ('creation' in input) {
+      return { session, pending: request(origin + '/contact', {
+        ...headers, 'Content-Type': 'application/json',
+      }, 'POST', JSON.stringify(input.creation)) };
+    }
     if (contactTasks.get(phone) !== task) return { successful: false };
-    if (!triggerWidget && task.queued?.id === session.id) {
+    if (input.widgetMatch && !triggerWidget && task.queued?.id === session.id) {
       const { result } = task.queued;
       delete task.queued;
       return result;
     }
-    return { session, pending: request(origin + '/contact?' + params, { Authorization: 'Bearer ' + session.token }) };
+    return { session, pending: request(origin + '/contact?' + input.params, headers) };
   });
-  if (!('pending' in lookup)) return lookup;
+  if (!('pending' in dispatch)) return dispatch;
 
-  const { session, pending } = lookup;
+  const { session, pending } = dispatch;
   const response = await pending;
   const body = await response.text();
   let result: ContactResult;
@@ -162,30 +204,43 @@ async function lookupContact(origin: string, params: URLSearchParams, triggerWid
     result = { successful: false, rejected: true };
   } else {
     const data = JSON.parse(body);
-    const successful = response.status === 200 && data?.successful === true
-      && Array.isArray(data.contact) && data.contact.every(row => row?.id != null);
+    let contact: Platform[] | undefined;
+    if (response.status === 200 && data?.successful === true) {
+      if ('creation' in input) {
+        const { id, name, additionalInfo } = data.contact ?? {};
+        const validId = typeof id === 'number' ? Number.isSafeInteger(id) && id > 0
+          : typeof id === 'string' && !!id.trim() && id !== 'createNewContact';
+        if (validId && typeof name === 'string' && !Array.isArray(data.contact)) {
+          contact = [{ id, name, additionalInfo: additionalInfo ?? null, type: input.creation.newContactType, phone }];
+        }
+      } else if (Array.isArray(data.contact) && data.contact.every(row => row?.id != null)) {
+        contact = data.contact;
+      }
+    }
     result = {
-      successful,
-      contact: successful ? data.contact : undefined,
-      returnMessage: data?.returnMessage,
+      successful: !!contact,
+      contact,
+      returnMessage: 'creation' in input && !contact && data?.successful !== false ? undefined : data?.returnMessage,
       errorCode: data?.errorCode,
     };
   }
   return locked(async () => {
     const current = await read();
-    if (origin !== await selectedUif() || contactTasks.get(phone) !== task
-      || current?.id !== session.id || current.origin !== origin
-      || current.owner !== session.owner || current.owner !== owner() || !current.token || current.exchanging) {
+    if (origin !== await selectedUif() || (task && contactTasks.get(phone) !== task)
+      || current?.id !== session.id || current.owner !== session.owner || !usableSession(current, origin)) {
       return { successful: false };
     }
     if (result.successful) {
       const token = response.headers.get('x-refreshed-jwt-token');
       if (token?.trim() && current.token === session.token) await storage.set({ [key]: { ...current, token } });
-      if (contactTasks.get(phone) !== task) return { successful: false };
+      if (task && contactTasks.get(phone) !== task) return { successful: false };
       if (triggerWidget) {
-        task.queued = { id: session.id, result: structuredClone(result) };
+        // A committed creation supersedes all older lookups, including in-flight GETs.
+        const target = task ?? { active: 0 };
+        contactTasks.set(phone, target);
+        target.queued = { created: !task, id: session.id, result: structuredClone(result) };
         setTimeout(() => {
-          if (!task.active && contactTasks.get(phone) === task) contactTasks.delete(phone);
+          if (!target.active && contactTasks.get(phone) === target) contactTasks.delete(phone);
         }, 30000);
       }
     }

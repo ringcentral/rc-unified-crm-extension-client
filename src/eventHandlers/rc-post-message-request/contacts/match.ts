@@ -68,7 +68,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
                 result = await contactCore.getContact({
                     serverUrl: manifest.serverUrl, phoneNumber: contactPhoneNumber, platformName,
                     isFromManual: data.body.triggerFrom === 'manual', isExtensionNumber: !contactPhoneNumber.startsWith('+'),
-                    isForceRefresh: true, isToTriggerContactMatch: false
+                    isForceRefresh: true, isToTriggerContactMatch: false, widgetMatch: true
                 });
             } catch (error) {
                 // Keep the widget queue moving while the popup handles session recovery.

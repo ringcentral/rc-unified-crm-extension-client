@@ -1,3 +1,4 @@
+import { withReplacedBullhornSession } from '../helpers/replacedBullhornSession';
 import { loadModule } from '../helpers/loadModule';
 import { getWidgetPostMessages } from '../setup/widgetFrameMock';
 import { seedStorage } from '../setup/storageHelpers';
@@ -624,6 +625,82 @@ describe('messageLogger', () => {
     expect(logUtil.logPageFormDataDefaulting).toHaveBeenCalledWith(expect.objectContaining({
       caseType: 'fax',
     }));
+  });
+
+  it('stops automatic single SMS creation when Bullhorn changes after lookup', async () => {
+    await withReplacedBullhornSession(loadMessageLogger, async ({ messageLogger }, options) => {
+      await messageLogger.onEvent({ ...options, data: eventFor() });
+    });
+  });
+
+  it.each(['auto', 'logForm'])('stops %s group creation when row one changes sessions', async triggerType => {
+    const origin = 'https://cae.example';
+    const platform = { auth: { type: 'oauth' } };
+    const config = { platforms: { bullhorn: platform } };
+    const session = { origin, owner: '123', token: 'first', id: 'A' };
+    seedStorage({ 'platform-info': { platformName: 'bullhorn' }, bullhornUifSession: session,
+      userSettings: { autoLogSMS: { value: true }, newContactType: { value: 'Lead' },
+        unknownContactPreference: { value: 'createNewPlaceholderContact' } } });
+    localStorage.setItem('sdk-rc-widgetplatform', JSON.stringify({ owner_id: session.owner }));
+    vi.stubEnv('BULLHORN_UIF_ORIGIN', origin);
+    vi.stubGlobal('navigator', { locks: { request: (_, run) => run() } });
+    const http = vi.fn(async () => {
+      seedStorage({ bullhornUifSession: { ...session, id: 'B', token: 'second' } });
+      return Response.json({ successful: true, contact: { id: 7, name: 'Taylor' } });
+    });
+    vi.stubGlobal('fetch', http);
+    vi.doMock('../../src/service/manifestService.ts', () => ({ getManifest: async () => config }));
+    try {
+      const { messageLogger, contactCore, logUtil, logCore } = await loadMessageLogger();
+      const actual = await vi.importActual<typeof import('../../src/core/contact')>('../../src/core/contact');
+      contactCore.createContact.mockImplementation(actual.createContact);
+      logUtil.getLogConflictInfo.mockResolvedValue({ conflictType: CONSTANTS.UNKNOWN_CONTACT_CONFLICT_TYPE });
+      const correspondents = [{ phoneNumber: '+111' }, { phoneNumber: '+222' }];
+      const formData = correspondents.map(({ phoneNumber }) => ({ contact: 'createNewContact',
+        contactPhoneNumber: phoneNumber, newContactType: 'Lead', newContactName: 'Taylor' }));
+      await messageLogger.onEvent({ platformName: 'bullhorn', manifest: config, platform,
+        data: eventFor({ triggerType, redirect: true, conversation: conversation({ correspondents }), formData }) });
+      expect(http).toHaveBeenCalledTimes(1);
+      expect(http).toHaveBeenCalledWith(origin + '/contact', expect.objectContaining({ method: 'POST' }));
+      expect(contactCore.createContact).toHaveBeenCalledTimes(1);
+      expect(logCore.addLog).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock('../../src/service/manifestService.ts');
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([true, false])('skips failed placeholder creation for automatic SMS, group=%s', async group => {
+    seedStorage({ userSettings: { autoLogSMS: { value: true }, newContactType: { value: 'Lead' },
+      unknownContactPreference: { value: 'createNewPlaceholderContact' } } });
+    const { messageLogger, contactCore, logUtil, logCore, util } = await loadMessageLogger();
+    contactCore.getContact.mockResolvedValueOnce({ contactInfo: [{ isNewContact: true, additionalInfo: { Lead: { status: [] } } }] });
+    contactCore.createContact.mockResolvedValueOnce({ matched: false, contactInfo: null,
+      returnMessage: { message: 'Rate limit exceeded', messageType: 'warning', details: ['details'] } });
+    logUtil.getLogConflictInfo.mockResolvedValueOnce({ hasConflict: true, conflictType: CONSTANTS.UNKNOWN_CONTACT_CONFLICT_TYPE });
+    const correspondents = [{ phoneNumber: '+111' }, { phoneNumber: '+222' }].slice(0, group ? 2 : 1);
+    await messageLogger.onEvent({ data: eventFor({ conversation: conversation({ correspondents }) }), ...context,
+      platform: { page: { newContact: { additionalFields: [{ const: 'status' }] } } } });
+    expect(contactCore.createContact).toHaveBeenCalledWith(expect.objectContaining({
+      platformName: context.platformName, additionalSubmission: {},
+    }));
+    expect(util.showNotification).toHaveBeenCalledWith(expect.objectContaining({ message: 'Rate limit exceeded', details: ['details'] }));
+    expect(logCore.addLog).toHaveBeenCalledTimes(group ? 1 : 0);
+    if (group) expect(logCore.addLog).toHaveBeenCalledWith(expect.objectContaining({ contactPhoneNumber: '+222' }));
+  });
+
+  it.each([true, false])('handles failed manual SMS creation per row, group=%s', async group => {
+    seedStorage({ userSettings: { openContactPageAfterCreation: { value: true } } });
+    const { messageLogger, contactCore, logCore } = await loadMessageLogger();
+    contactCore.createContact.mockResolvedValueOnce({ matched: false, contactInfo: null });
+    const first = { contact: 'createNewContact', newContactType: 'Lead', contactPhoneNumber: '+111' };
+    const second = { ...first, newContactType: 'Candidate', contactPhoneNumber: '+222' };
+    await messageLogger.onEvent({ ...context, data: eventFor({ triggerType: 'logForm', redirect: true,
+      formData: group ? { first, second } : first }) });
+    expect(contactCore.openContactPage).toHaveBeenCalledTimes(group ? 1 : 0);
+    expect(logCore.addLog).toHaveBeenCalledTimes(group ? 1 : 0);
+    if (group) expect(contactCore.openContactPage).toHaveBeenCalledWith(expect.objectContaining({ contactType: 'Candidate' }));
   });
 
   it('creates placeholder contacts for unknown group SMS members when configured', async () => {

@@ -1,3 +1,4 @@
+import { withReplacedBullhornSession } from '../helpers/replacedBullhornSession';
 import axios from 'axios';
 import { loadModule } from '../helpers/loadModule';
 import { getWidgetPostMessages } from '../setup/widgetFrameMock';
@@ -169,6 +170,7 @@ async function loadCreateLog() {
           mostRecentActivityDate: '2026-07-01T08:00:00Z',
           additionalInfo: {
             Lead: {
+              status: [],
               newCategory: [{ const: 'prospect' }],
             },
           },
@@ -280,6 +282,7 @@ async function loadLogForm() {
 
   const contactCore = {
     createContact: vi.fn(async () => ({
+      matched: true,
       contactInfo: { id: 'new-contact', type: 'Lead', name: 'New Contact' },
       returnMessage: { messageType: 'success', message: 'Created', ttl: 3000 },
     })),
@@ -1070,6 +1073,15 @@ describe('callLogger createLog', () => {
     }));
   });
 
+  it('stops automatic call creation when Bullhorn changes after lookup', async () => {
+    await withReplacedBullhornSession(loadCreateLog, async ({ createLog }, options) => {
+      await createLog.onEvent({
+        ...options, data: eventFor(), triggerTypeInUse: 'createLog', contactPhoneNumber: '+16505550100',
+        existingCalls: [], isAutoLog: true, isCallAutoPopup: false, isExtensionNumber: false,
+      });
+    });
+  });
+
   it('auto creates an unknown contact and logs the call with disposition data', async () => {
     seedStorage({
       implementedInterfaces: {
@@ -1163,7 +1175,7 @@ describe('callLogger createLog', () => {
   });
 
   it.each([null, {}])('does not pop a contact page when placeholder creation returns %s', async (contactInfo) => {
-    const { createLog, contactCore, logUtil } = await loadCreateLog();
+    const { createLog, contactCore, logCore, logUtil } = await loadCreateLog();
     contactCore.createContact.mockResolvedValueOnce({ matched: false, contactInfo });
     logUtil.getLogConflictInfo.mockResolvedValueOnce({
       hasConflict: true,
@@ -1185,6 +1197,7 @@ describe('callLogger createLog', () => {
     });
 
     expect(contactCore.createContact).toHaveBeenCalledTimes(1);
+    expect(logCore.addLog).not.toHaveBeenCalled();
     expect(contactCore.openContactPage).not.toHaveBeenCalled();
   });
 
@@ -1714,6 +1727,19 @@ describe('callLogger logForm', () => {
     expect(logCore.updateLog).not.toHaveBeenCalled();
     expect(axios.post).not.toHaveBeenCalled();
     expect(dispositionCore.upsertDisposition).not.toHaveBeenCalled();
+  });
+
+  it('stops a manual call submission when creation fails', async () => {
+    const { logForm, contactCore, logCore } = await loadLogForm();
+    contactCore.createContact.mockResolvedValueOnce({ matched: false, contactInfo: null,
+      returnMessage: { messageType: 'warning', message: 'Failed', ttl: 5000 } });
+    await logForm.onEvent({
+      data: eventFor({ formData: { triggerType: 'createLog', contact: 'createNewContact', newContactType: 'Lead' } }),
+      contactPhoneNumber: '+16505550100', ...context,
+    });
+    expect(contactCore.createContact).toHaveBeenCalledWith(expect.objectContaining({ platformName: context.platformName }));
+    expect(contactCore.openContactPage).not.toHaveBeenCalled();
+    expect(logCore.addLog).not.toHaveBeenCalled();
   });
 
   it('creates new-contact call logs, schedules callback, updates disposition, and removes unlogged calls', async () => {

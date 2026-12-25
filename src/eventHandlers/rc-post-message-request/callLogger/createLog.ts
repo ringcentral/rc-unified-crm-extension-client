@@ -1,3 +1,5 @@
+import { captureContactSession, uifOrigin } from '../../../service/bullhornAuth';
+import { createdContact, placeholderFields } from '../contactCreation';
 import { sameContact } from '../../../lib/contactIdentity';
 import contactCore from '../../../core/contact';
 import { showNotification, responseMessage, isObjectEmpty } from '../../../lib/util';
@@ -33,7 +35,9 @@ function getWidgetFrameWindow(): Window {
 
 async function onEvent({ data, triggerTypeInUse, manifest, platformInfo, platformName, platform, contactPhoneNumber, userSettings, existingCalls, isAutoLog, isCallAutoPopup, isExtensionNumber }: EventOptions) {
     void platformInfo;
-    const { matched: callContactMatched, returnMessage: callLogContactMatchMessage, contactInfo: callMatchedContact } = await contactCore.getContact({ serverUrl: manifest.serverUrl, phoneNumber: contactPhoneNumber, platformName, isExtensionNumber });
+    const origin = isAutoLog && !isCallAutoPopup && uifOrigin(platformName, manifest.platforms?.[platformName] ?? platform);
+    const contactSession = origin ? await captureContactSession(origin) : undefined;
+    const { matched: callContactMatched, returnMessage: callLogContactMatchMessage, contactInfo: callMatchedContact } = await contactCore.getContact({ contactSession, serverUrl: manifest.serverUrl, phoneNumber: contactPhoneNumber, platformName, isExtensionNumber });
     const cachedSearchContactKey = `rc-crm-search-contact-${contactPhoneNumber}`;
     const storageObj = await chrome.storage.local.get(cachedSearchContactKey) as UnknownRecord;
     const cachedContacts = (storageObj[cachedSearchContactKey] || []) as UnknownRecord[];
@@ -92,21 +96,19 @@ async function onEvent({ data, triggerTypeInUse, manifest, platformInfo, platfor
                     let newContactName = (callerId ? callerId : '') + ' ' + (data.body.call.direction === 'Inbound' ? data.body.call.from.phoneNumber : data.body.call.to.phoneNumber);
                     newContactName = userCore.getNewContactNamePrefixSetting(userSettings).value + newContactName;
                     const newContactType = userCore.getNewContactTypeSetting(userSettings, platform.contactTypes).value;
-                    let additionalSubmission = {};
-                    if (platform.page?.newContact?.additionalFields) {
-                        const newContactUnderType = callMatchedContact[0].additionalInfo[newContactType];
-                        for (const fieldKey of Object.keys(newContactUnderType)) {
-                            additionalSubmission[fieldKey] = Array.isArray(newContactUnderType[fieldKey]) ? newContactUnderType[fieldKey][0].const : newContactUnderType[fieldKey];
-                        }
-                    }
+                    const additionalSubmission = platform.page?.newContact?.additionalFields
+                        ? placeholderFields(callMatchedContact[0]?.additionalInfo?.[newContactType]) : {};
                     const newContactInfo = await contactCore.createContact({
+                        contactSession,
+                        platformName,
                         serverUrl: manifest.serverUrl,
                         phoneNumber: contactPhoneNumber,
                         newContactName,
                         newContactType,
                         additionalSubmission
                     }) as UnknownRecord;
-                    defaultingContact = newContactInfo.contactInfo;
+                    defaultingContact = createdContact(newContactInfo);
+                    if (!defaultingContact) return;
                     if (defaultingContact?.id && userCore.getopenContactPageAfterCreationSetting(userSettings).value) {
                         await contactCore.openContactPage({
                             manifest,

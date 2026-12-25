@@ -1,3 +1,4 @@
+import { createdContact } from '../contactCreation';
 import { logContactId } from '../../../lib/contactIdentity';
 import contactCore from '../../../core/contact';
 import userCore from '../../../core/user';
@@ -49,15 +50,15 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform, c
             let newContactInfo: UnknownRecord = {};
             if (data.body.formData.contact === 'createNewContact') {
                 const createContactResult = await contactCore.createContact({
+                    platformName,
                     serverUrl: manifest.serverUrl,
                     phoneNumber: contactPhoneNumber,
                     newContactName: data.body.formData.newContactName,
                     newContactType: data.body.formData.newContactType,
                     additionalSubmission
                 }) as UnknownRecord;
-                newContactInfo = createContactResult.contactInfo;
-                const newContactReturnMessage = createContactResult.returnMessage;
-                showNotification({ level: newContactReturnMessage?.messageType, message: newContactReturnMessage?.message, ttl: newContactReturnMessage?.ttl, details: newContactReturnMessage?.details });
+                newContactInfo = createdContact(createContactResult);
+                if (!newContactInfo) return;
                 if (userCore.getopenContactPageAfterCreationSetting(userSettings).value) {
                     await contactCore.openContactPage({ manifest, platformName, phoneNumber: contactPhoneNumber, contactId: newContactInfo.id, contactType: data.body.formData.newContactType });
                 }

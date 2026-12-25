@@ -1,3 +1,5 @@
+import { captureContactSession, contactSessionCurrent, uifOrigin } from '../../../service/bullhornAuth';
+import { createdContact, placeholderFields } from '../contactCreation';
 import { logContactId, sameContact } from '../../../lib/contactIdentity';
 import userCore from '../../../core/user';
 import { showNotification, responseMessage } from '../../../lib/util';
@@ -59,6 +61,8 @@ function isConversationAutoLogEnabled({
 }
 
 async function createAutoLogPlaceholderContact({
+  contactSession,
+  platformName,
   manifest,
   platform,
   userSettings,
@@ -68,27 +72,31 @@ async function createAutoLogPlaceholderContact({
 }: UnknownRecord): Promise<UnknownRecord> {
   const newContactType = userCore.getNewContactTypeSetting(userSettings, platform.contactTypes).value;
   const newContactName = userCore.getNewContactNamePrefixSetting(userSettings).value + (correspondentName ? `${correspondentName} ` : '') + phoneNumber;
-  const additionalSubmission: UnknownRecord = {};
-  if (platform.page?.newContact?.additionalFields) {
-    const newContactUnderType = contactInfo?.[0]?.additionalInfo?.[newContactType];
-    if (newContactUnderType) {
-      for (const fieldKey of Object.keys(newContactUnderType)) {
-        additionalSubmission[fieldKey] = Array.isArray(newContactUnderType[fieldKey]) ? newContactUnderType[fieldKey][0].const : newContactUnderType[fieldKey];
-      }
-    }
-  }
+  const additionalSubmission = platform.page?.newContact?.additionalFields
+    ? placeholderFields(contactInfo?.[0]?.additionalInfo?.[newContactType]) : {};
   const newContactResp = await contactCore.createContact({
+    contactSession,
+    platformName,
     serverUrl: manifest.serverUrl,
     phoneNumber,
     newContactName,
     newContactType,
     additionalSubmission,
   }) as UnknownRecord;
-  return newContactResp.contactInfo;
+  return createdContact(newContactResp);
 }
 
 async function onEvent({ data, manifest, platformInfo, platformName, platform }: EventOptions) {
   void platformInfo;
+  const bindSession = data.body.triggerType === 'auto'
+    || (data.body.triggerType === 'logForm' && !data.body.formData.contact);
+  const origin = bindSession && uifOrigin(platformName, manifest.platforms?.[platformName] ?? platform);
+  const contactSession = origin ? await captureContactSession(origin) : undefined;
+  async function groupChanged() {
+    if (await contactSessionCurrent(contactSession)) return false;
+    showNotification({ level: 'warning', message: 'Bullhorn session changed. Reconnect and review the remaining group messages.', ttl: 5000 });
+    return true;
+  }
   const { userSettings } = await chrome.storage.local.get('userSettings') as { userSettings: UnknownRecord };
   console.log('message log request for', data.body.conversation.conversationLogId, data.body.triggerType);
   // Case: when auto log and auto pop turned ON, we need to know which event is for the conversation that user is looking at
@@ -131,11 +139,18 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
         let skippedMemberCount = 0;
         let missingCreatedDateCount = 0;
         for (const correspondent of data.body.conversation.correspondents) {
-          const contactInfo = (await contactCore.getContact({
+          if (contactSession && await groupChanged()) break;
+          const match = await contactCore.getContact({
+            contactSession,
             serverUrl: manifest.serverUrl,
             phoneNumber: correspondent.phoneNumber,
             platformName
-          })).contactInfo ?? [];
+          });
+          if (match.matched === false) {
+            skippedMemberCount++;
+            continue;
+          }
+          const contactInfo = match.contactInfo ?? [];
           const conflictInfo = await getLogConflictInfo({
             platform,
             isAutoLog: isAutoLogSMS,
@@ -151,6 +166,8 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
           if (conflictInfo.conflictType === CONSTANTS.UNKNOWN_CONTACT_CONFLICT_TYPE) {
             if (unknownContactPreference === 'createNewPlaceholderContact') {
               defaultingContact = await createAutoLogPlaceholderContact({
+                contactSession,
+                platformName,
                 manifest,
                 platform,
                 userSettings,
@@ -158,6 +175,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
                 correspondentName: correspondent.name,
                 contactInfo,
               });
+              if (!defaultingContact) continue;
             }
             else {
               // Default: skip logging for this member
@@ -181,6 +199,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
             }
             defaultingContact = resolution.contact;
           }
+          if (contactSession && await groupChanged()) break;
           if (conflictInfo.requireManualDisposition) {
             groupRequireManualDisposition = true;
           }
@@ -236,11 +255,17 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
         isAutoLogInboundFax,
         isAutoLogOutboundFax,
       });
-      getContactMatchResult = (await contactCore.getContact({
+      const match = await contactCore.getContact({
+        contactSession,
         serverUrl: manifest.serverUrl,
         phoneNumber: correspondent.phoneNumber,
         platformName
-      })).contactInfo;
+      });
+      if (match.matched === false) {
+        responseMessage(data.requestId, { data: 'ok' });
+        return;
+      }
+      getContactMatchResult = match.contactInfo;
       const matchedContacts = Array.isArray(getContactMatchResult) ? getContactMatchResult : [];
       const getLogConflictInfoResult = await getLogConflictInfo({
         platform,
@@ -259,6 +284,8 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
       if (shouldAutoLog && hasConflict) {
         if (getLogConflictInfoResult.conflictType === CONSTANTS.UNKNOWN_CONTACT_CONFLICT_TYPE && userCore.getUnknownContactPreferenceSetting(userSettings).value === 'createNewPlaceholderContact') {
           defaultingContact = await createAutoLogPlaceholderContact({
+            contactSession,
+            platformName,
             manifest,
             platform,
             userSettings,
@@ -266,6 +293,10 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
             correspondentName: correspondent.name,
             contactInfo: matchedContacts,
           });
+          if (!defaultingContact) {
+            responseMessage(data.requestId, { data: 'ok' });
+            return;
+          }
           hasConflict = false;
         }
         else if (getLogConflictInfoResult.conflictType === CONSTANTS.MULTIPLE_CONTACTS_CONFLICT_TYPE) {
@@ -334,13 +365,18 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
       let newContactInfo: UnknownRecord = {};
       if (data.body.formData.contact === 'createNewContact' && data.body.redirect) {
         const newContactResp = await contactCore.createContact({
+          platformName,
           serverUrl: manifest.serverUrl,
           phoneNumber: data.body.conversation.correspondents[0].phoneNumber,
           newContactName: data.body.formData.newContactName,
           newContactType: data.body.formData.newContactType,
           additionalSubmission
         }) as UnknownRecord;
-        newContactInfo = newContactResp.contactInfo;
+        newContactInfo = createdContact(newContactResp);
+        if (!newContactInfo) {
+          responseMessage(data.requestId, { data: 'ok' });
+          return;
+        }
         if (userCore.getopenContactPageAfterCreationSetting(userSettings).value) {
           await contactCore.openContactPage({ manifest, platformName, phoneNumber: data.body.conversation.correspondents[0].phoneNumber, contactId: newContactInfo.id, contactType: data.body.formData.newContactType });
         }
@@ -360,29 +396,34 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
     // Case: group form
     else {
       for (const form in data.body.formData) {
+        if (contactSession && await groupChanged()) break;
         const formData = data.body.formData[form];
         let additionalSubmission = {};
         const additionalFields = manifest.platforms[platformName].page?.messageLog?.additionalFields ?? [];
         const newContactAdditionalFields = manifest.platforms[platformName].page?.newContact?.additionalFields ?? [];
         for (const f of additionalFields.concat(newContactAdditionalFields)) {
-          if (form[f.const] != "none") {
+          if (formData[f.const] != "none") {
             additionalSubmission[f.const] = formData[f.const];
           }
         }
         let newContactInfo: UnknownRecord = {};
         if (formData.contact === 'createNewContact' && data.body.redirect) {
           const newContactResp = await contactCore.createContact({
+            contactSession,
+            platformName,
             serverUrl: manifest.serverUrl,
             phoneNumber: formData.contactPhoneNumber,
             newContactName: formData.newContactName,
             newContactType: formData.newContactType,
             additionalSubmission
           }) as UnknownRecord;
-          newContactInfo = newContactResp.contactInfo;
+          newContactInfo = createdContact(newContactResp);
+          if (!newContactInfo) continue;
           if (userCore.getopenContactPageAfterCreationSetting(userSettings).value) {
-            await contactCore.openContactPage({ manifest, platformName, phoneNumber: formData.contactPhoneNumber, contactId: newContactInfo.id, contactType: data.body.formData.newContactType });
+            await contactCore.openContactPage({ manifest, platformName, phoneNumber: formData.contactPhoneNumber, contactId: newContactInfo.id, contactType: formData.newContactType });
           }
         }
+        if (contactSession && await groupChanged()) break;
         await logCore.addLog({
           serverUrl: manifest.serverUrl,
           logType: 'Message',
