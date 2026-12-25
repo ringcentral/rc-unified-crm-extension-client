@@ -299,6 +299,15 @@ describe('rc-login-status-notify event handler', () => {
       await handler.onEvent({ data: loggedInEventData() });
       expect(authCore.setAuth).toHaveBeenCalledWith(owner === '101', owner === '101' ? 'Jane' : undefined);
       expect(scheduleUifHeartbeat).toHaveBeenCalledWith(owner === '101' ? platform : undefined);
+      if (owner === '101') {
+        const binding = { origin, owner, id: 'session' };
+        expect(adminCore.refreshAdminSettings).toHaveBeenCalledWith(binding);
+        expect(userCore.refreshUserSettings).toHaveBeenCalledWith({ binding });
+        expect(userCore.preloadUserSettingsFromAdmin).not.toHaveBeenCalled();
+      } else {
+        expect(userCore.preloadUserSettingsFromAdmin).toHaveBeenCalledWith({ origin });
+        expect(userCore.refreshUserSettings).not.toHaveBeenCalled();
+      }
       expect(userCore.updateSSCLToken).not.toHaveBeenCalled();
       expect(!!readStorage().bullhornUifSession).toBe(owner === '101');
     } finally {

@@ -1,3 +1,4 @@
+import { openAdminForm } from '../../../../../service/bullhornAdminForm';
 import callLogDetailsSettingPage from '../../../../../components/admin/managedSettings/callAndSMSLoggingSetting/callLogDetailsSettingPage';
 import adminCore from '../../../../../core/admin';
 
@@ -19,8 +20,7 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
   void data;
   void manifest;
   void platformInfo;
-  void platformName;
-  const { adminSettings } = await chrome.storage.local.get('adminSettings') as { adminSettings?: UnknownRecord };
+  const { adminSettings, bindPage } = await openAdminForm(platformName, platform);
   const { userPermissions } = await chrome.storage.local.get({ userPermissions: {} }) as { userPermissions: UnknownRecord };
   let serverSideLoggingSubscribed = adminSettings?.userSettings?.serverSideLogging?.enable ?? false;
   if (serverSideLoggingSubscribed) {
@@ -41,7 +41,7 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
   });
   getWidgetFrameWindow().postMessage({
     type: 'rc-adapter-register-customized-page',
-    page: callLogDetailsSettingPageRender,
+    page: bindPage(callLogDetailsSettingPageRender),
   });
   getWidgetFrameWindow().postMessage({
     type: 'rc-adapter-navigate-to',

@@ -1,3 +1,4 @@
+import { request, uifOrigin } from './bullhornAuth';
 import axios from 'axios';
 
 type GetImplementedInterfacesOptions = {
@@ -9,6 +10,17 @@ export async function getImplementedInterfaces({
   manifest,
   platformName,
 }: GetImplementedInterfacesOptions): Promise<void> {
+  const origin = uifOrigin(platformName, manifest.platforms?.[platformName]);
+  if (origin) {
+    const response = await request(origin + '/implementedInterfaces?platform=bullhorn', {});
+    const capabilities = await response.json();
+    if (response.status !== 200 || capabilities?.successful === false
+      || !['findContact', 'findContactWithName', 'createContact'].every(key => capabilities?.[key] === true)) {
+      throw new Error('Invalid Bullhorn capabilities');
+    }
+    await chrome.storage.local.set({ implementedInterfaces: capabilities });
+    return;
+  }
   const response = await axios.get(`${manifest.serverUrl}/implementedInterfaces?platform=${platformName}`);
   if (response.data) {
     await chrome.storage.local.set({ implementedInterfaces: response.data });

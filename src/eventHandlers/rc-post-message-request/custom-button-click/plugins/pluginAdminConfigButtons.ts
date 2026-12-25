@@ -7,6 +7,8 @@ import { getInstalledPluginListPageRender } from '../../../../components/install
 import { getPluginMarketListPageRender } from '../../../../components/pluginMarketListPage';
 import { getRcAccessTokenHeaderConfig, showNotification } from '../../../../lib/util';
 
+import { selectedUif } from '../../../../service/bullhornAuth';
+
 type UnknownRecord = Record<string, any>;
 
 type EventOptions = {
@@ -23,6 +25,7 @@ function getWidgetFrameWindow(): Window {
 }
 
 export async function onEvent({ data, manifest, platformInfo, platformName, platform, buttonId }: EventOptions): Promise<void> {
+  if (await selectedUif()) return;
   void platformInfo;
   void platformName;
   void platform;

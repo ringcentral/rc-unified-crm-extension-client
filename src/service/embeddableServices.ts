@@ -46,7 +46,7 @@ async function preconfigureServiceManifest() {
 
 async function getServiceManifest() {
     const { isAdmin } = await chrome.storage.local.get({ isAdmin: false }) as UnknownRecord;
-    const { userSettings } = await chrome.storage.local.get({ userSettings: {} }) as UnknownRecord;
+    const { userSettings, bullhornProjection } = await chrome.storage.local.get({ userSettings: {}, bullhornProjection: null }) as UnknownRecord;
     const { userPermissions } = await chrome.storage.local.get({ userPermissions: {} }) as UnknownRecord;
     const { crmAuthed } = await chrome.storage.local.get({ crmAuthed: false }) as UnknownRecord;
     const { developerMode } = await chrome.storage.local.get({ developerMode: false }) as UnknownRecord;
@@ -61,6 +61,9 @@ async function getServiceManifest() {
         return getPreconfiguredServiceManifest();
     }
     const platformName = platform.name;
+    const uif = uifOrigin(platformInfo.platformName, platform);
+    const removed = new Set<string>(uif ? bullhornProjection?.removedIds : []);
+    const developerSetting = userCore.getDeveloperModeSetting(userSettings, developerMode, !!uif);
     const customSettings = platform.settings;
     const apptCfg = manifest?.platforms?.[platformInfo.platformName]?.page?.appointment ?? {};
     const appointmentTitle = apptCfg?.title ?? 'Appointments';
@@ -472,13 +475,13 @@ async function getServiceManifest() {
                     }
                 ]
             },
-            {
+            ...!uif ? [{
                 id: "openInstalledPluginListPage",
                 type: "button",
                 name: t('plugins.title'),
                 buttonLabel: t('common.buttons.open'),
                 buttonType: "link",
-            },
+            }] : [],
             {
                 id: "openSupportPage",
                 type: "button",
@@ -503,9 +506,9 @@ async function getServiceManifest() {
                         type: 'boolean',
                         name: t('settings.advanced.developerMode'),
                         description: t('settings.advanced.developerModeDesc'),
-                        value: userCore.getDeveloperModeSetting(userSettings, developerMode).value,
-                        readOnly: userCore.getDeveloperModeSetting(userSettings).readOnly,
-                        readOnlyReason: userCore.getDeveloperModeSetting(userSettings).readOnlyReason
+                        value: developerSetting.value,
+                        readOnly: developerSetting.readOnly,
+                        readOnlyReason: developerSetting.readOnlyReason
                     },
                     {
                         id: 'autoOpenExtension',
@@ -539,7 +542,7 @@ async function getServiceManifest() {
         ]
     }
 
-    if (platform.useLicense && !uifOrigin(platformInfo.platformName, platform)) {
+    if (platform.useLicense && !uif) {
         const licenseStatusResponse = await authCore.getLicenseStatus({ serverUrl: manifest.serverUrl });
         services.licenseStatus = `License: ${licenseStatusResponse.licenseStatus}`;
         services.licenseStatusColor = licenseStatusResponse.licenseStatusColor;
@@ -977,7 +980,7 @@ async function getServiceManifest() {
             }
             const items = [];
             for (const item of cs.items) {
-                if (item.requiredPermission && !userPermissions[item.requiredPermission]) {
+                if (removed.has(item.id) || (item.requiredPermission && !userPermissions[item.requiredPermission])) {
                     continue;
                 }
                 switch (item.type) {
@@ -1117,7 +1120,7 @@ async function getServiceManifest() {
         )
     }
 
-    if (userCore.getDeveloperModeSetting(userSettings, developerMode).value) {
+    if (developerSetting.value) {
         services.settings.push(
             {
                 id: 'openDeveloperSettingsPage',
@@ -1139,6 +1142,17 @@ async function getServiceManifest() {
             closable: true, // optional, show close button, default: false, only works if no action button is provided
             closeButtonLabel: 'Close' // optional, close button label, default: 'Close'
         }
+    }
+    if (uif) {
+        const visible = (item: UnknownRecord): UnknownRecord[] => {
+            if (item.items) {
+                const items = item.items.flatMap(visible);
+                return items.length ? [{ ...item, items }] : [];
+            }
+            if (removed.has(item.id)) return [];
+            return [userSettings[item.id]?.customizable === false ? { ...item, readOnly: true } : item];
+        };
+        services.settings = services.settings.flatMap(visible);
     }
     return services;
 }

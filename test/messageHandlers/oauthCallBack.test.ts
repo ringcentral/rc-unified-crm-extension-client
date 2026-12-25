@@ -183,6 +183,26 @@ describe('oauthCallBack message handler', () => {
     expect(userCore.refreshUserSettings).toHaveBeenCalledWith({});
   });
 
+  it('synchronizes policy and preferences for the completed Bullhorn attempt', async () => {
+    const origin = 'https://cae.example';
+    const binding = { origin, owner: '123', id: 'attempt' };
+    vi.stubEnv('BULLHORN_UIF_ORIGIN', origin);
+    try {
+      localStorage.setItem('sdk-rc-widgetplatform', JSON.stringify({ owner_id: binding.owner }));
+      seedStorage({ bullhornUifSession: { ...binding, token: 'private' } });
+      vi.mocked(getManifest).mockResolvedValue({ platforms: { bullhorn: { auth: { type: 'oauth' } } } });
+      vi.mocked(getPlatformInfo).mockResolvedValue({ platformName: 'bullhorn' });
+      vi.mocked(authCore.onAuthCallback).mockResolvedValueOnce({ uif: true });
+      const handler = await loadOauthCallbackHandler();
+      await handler.onMessage({ request: { platform: 'thirdParty', uifAttempt: binding.id }, sendResponse: vi.fn() });
+      expect(adminCore.refreshAdminSettings).toHaveBeenCalledWith(binding);
+      expect(userCore.refreshUserSettings).toHaveBeenCalledWith({ binding });
+      expect(userCore.updateSSCLToken).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('does not pass UIF authorization to legacy services', async () => {
     vi.mocked(authCore.onAuthCallback).mockResolvedValueOnce({ uif: true });
     const sendResponse = vi.fn();

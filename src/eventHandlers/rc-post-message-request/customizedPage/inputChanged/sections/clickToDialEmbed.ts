@@ -1,3 +1,4 @@
+import { openAdminForm } from '../../../../../service/bullhornAdminForm';
 import clickToDialEmbedPage from '../../../../../components/admin/generalSettings/clickToDialEmbedPage';
 
 type UnknownRecord = Record<string, any>;
@@ -18,13 +19,11 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
   void data;
   void manifest;
   void platformInfo;
-  void platformName;
-  void platform;
-  const { adminSettings } = await chrome.storage.local.get('adminSettings') as { adminSettings?: UnknownRecord };
+  const { adminSettings, bindPage } = await openAdminForm(platformName, platform);
   const clickToDialEmbedPageRender = clickToDialEmbedPage.getClickToDialEmbedPageRender({ adminUserSettings: adminSettings?.userSettings });
   getWidgetFrameWindow().postMessage({
     type: 'rc-adapter-register-customized-page',
-    page: clickToDialEmbedPageRender,
+    page: bindPage(clickToDialEmbedPageRender),
   });
   getWidgetFrameWindow().postMessage({
     type: 'rc-adapter-navigate-to',

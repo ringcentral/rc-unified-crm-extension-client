@@ -1,3 +1,4 @@
+import { openAdminForm } from '../../../../../service/bullhornAdminForm';
 import autoLogPreferencesPage from '../../../../../components/admin/managedSettings/callAndSMSLoggingSetting/autoLogPreferenceSettingPage';
 
 type UnknownRecord = Record<string, any>;
@@ -18,12 +19,11 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
   void data;
   void manifest;
   void platformInfo;
-  void platformName;
-  const { adminSettings } = await chrome.storage.local.get('adminSettings') as { adminSettings?: UnknownRecord };
+  const { adminSettings, bindPage } = await openAdminForm(platformName, platform);
   const autoLogPreferencesPageRender = autoLogPreferencesPage.getAutoLogPreferenceSettingPageRender({ adminUserSettings: adminSettings?.userSettings, contactTypes: (platform.contactTypes && platform.contactTypes.length > 0) ? platform.contactTypes : [{ value: 'contact', display: 'Contact' }] });
   getWidgetFrameWindow().postMessage({
     type: 'rc-adapter-register-customized-page',
-    page: autoLogPreferencesPageRender,
+    page: bindPage(autoLogPreferencesPageRender),
   });
   getWidgetFrameWindow().postMessage({
     type: 'rc-adapter-navigate-to',

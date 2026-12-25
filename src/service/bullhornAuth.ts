@@ -14,7 +14,8 @@ type Session = {
 };
 
 const key = 'bullhornUifSession';
-const sharedKeys = ['rcUnifiedCrmExtJwt', 'crmUserInfo', 'crmAuthed', 'isAdmin', 'serverSideLoggingToken'];
+const preferenceKeys = ['userSettings', 'bullhornProjection', 'adminSettings', 'notificationLevelSetting', 'c2dMatcherType', 'bullhornPreload', 'bullhornPreferenceRead', 'bullhornPolicyRead'];
+const sharedKeys = [...preferenceKeys, 'rcUnifiedCrmExtJwt', 'crmUserInfo', 'crmAuthed', 'isAdmin', 'serverSideLoggingToken'];
 const discoveryKeys = ['crm_extension_bullhornUsername', 'crm_extension_bullhorn_user_urls'];
 const storage = chrome.storage.local;
 
@@ -45,7 +46,9 @@ function locked<T>(action: () => Promise<T>): Promise<T> {
 }
 
 export async function resetUif(): Promise<void> {
-  if (await read()) await locked(() => storage.remove([key, ...sharedKeys, ...discoveryKeys]));
+  if (await read() || (await storage.get('bullhornPreload')).bullhornPreload) {
+    await locked(() => storage.remove([key, ...sharedKeys, ...discoveryKeys]));
+  }
 }
 
 export async function selectedUif(): Promise<string> {
@@ -58,7 +61,7 @@ export async function selectedUif(): Promise<string> {
 // null means the legacy backend owns authorization. Never restore a session across a switch.
 export async function restoreUif(extensionId?: string): Promise<boolean | null> {
   const origin = await selectedUif();
-  if (!origin && !await read()) return null;
+  if (!origin && !await read() && !(await storage.get('bullhornPreload')).bullhornPreload) return null;
   return locked(async () => {
     const session = await read();
     if (session && (session.origin !== origin || (owner() && session.owner !== owner())
@@ -66,13 +69,20 @@ export async function restoreUif(extensionId?: string): Promise<boolean | null> 
       await storage.remove([key, ...sharedKeys, ...discoveryKeys]);
       return origin ? false : null;
     }
-    if (!origin) return null;
+    if (!origin) {
+      await storage.remove(preferenceKeys);
+      return null;
+    }
     if (!session) {
       const legacy = await storage.get(sharedKeys);
+      const preload = legacy.bullhornPreload as Platform;
+      if (preload && preload.origin === origin && preload.owner === owner()
+        && (extensionId == null || String(extensionId) === preload.owner)) return false;
       if (Object.keys(legacy).length) await storage.remove(sharedKeys);
       return false;
     }
     const connected = !!session.token && session.owner === owner();
+    if (!connected) await storage.remove([...preferenceKeys, 'isAdmin']);
     const { crmAuthed } = await storage.get('crmAuthed');
     if (connected !== !!crmAuthed) await storage.set({ crmAuthed: connected });
     return connected;
@@ -94,11 +104,11 @@ export async function beginUif(origin: string, oauthUrl: string, apiUrl: string)
 }
 
 // Bypass shared Axios JWT injection, analytics, response logging and refresh handling.
-function request(url: string, headers: Record<string, string>, method = 'GET', body?: string) {
+export function request(url: string, headers: Record<string, string>, method = 'GET', body?: string) {
   return fetch(url, { method, headers, body, credentials: 'omit', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(30000) });
 }
 
-type ContactSession = Pick<Session, 'origin' | 'owner' | 'id'>;
+export type ContactSession = Pick<Session, 'origin' | 'owner' | 'id'>;
 
 export async function captureContactSession(origin: string): Promise<ContactSession> {
   const initialOwner = owner();
@@ -110,8 +120,80 @@ function matchesBinding(binding: ContactSession, session: Session): boolean {
   return !!binding.id && binding.id === session?.id && binding.owner === session.owner && usableSession(session, binding.origin);
 }
 
-export async function contactSessionCurrent(binding: ContactSession): Promise<boolean> {
-  return binding.origin === await selectedUif() && matchesBinding(binding, await read());
+export async function contactSessionCurrent(binding: ContactSession, preferenceRead?: string): Promise<boolean> {
+  return binding.origin === await selectedUif() && matchesBinding(binding, await read())
+    && (!preferenceRead || (await storage.get('bullhornPreferenceRead')).bullhornPreferenceRead === preferenceRead);
+}
+
+export async function withCurrentSession<T>(binding: ContactSession, run: (session: Session) => Promise<T>): Promise<T> {
+  return locked(async () => {
+    if (!binding.origin || binding.origin !== await selectedUif()) throw new Error('Bullhorn selection changed');
+    const session = await read();
+    if (!matchesBinding(binding, session)) throw new Error('Bullhorn session changed');
+    return run(session);
+  });
+}
+
+export function removedSettingIds(response: Response, settings: Platform): string[] {
+  const raw = response.headers.get('X-Bullhorn-Removed-Setting-Ids');
+  const ids = raw && JSON.parse(raw);
+  if (!Array.isArray(ids) || new Set(ids).size !== ids.length
+    || ids.some(id => typeof id !== 'string' || Object.hasOwn(settings, id))) {
+    throw new Error('Invalid Bullhorn settings projection');
+  }
+  return ids;
+}
+
+export async function preloadUif(origin: string, decode: (body: string) => Platform): Promise<Platform | undefined> {
+  const rc = getRcAccessToken();
+  const user = owner();
+  if (!origin || !rc?.trim() || !user) return;
+  const attempt = crypto.randomUUID();
+  const dispatch = await locked(async () => {
+    if (await read() || origin !== await selectedUif() || user !== owner()) return;
+    await storage.set({ bullhornPreload: { attempt, origin, owner: user } });
+    return { pending: request(origin + '/user/preloadSettings', { 'X-RC-Access-Token': rc }) };
+  });
+  if (!dispatch) return;
+  const response = await dispatch.pending;
+  if (response.status !== 200) throw new Error('Bullhorn preload failed');
+  const userSettings = decode(await response.text());
+  return locked(async () => {
+    if (await read() || origin !== await selectedUif() || user !== owner()
+      || ((await storage.get('bullhornPreload')).bullhornPreload as Platform)?.attempt !== attempt) return;
+    const removedIds = removedSettingIds(response, userSettings);
+    await storage.set({ userSettings, bullhornProjection: { removedIds, id: null } });
+    return { userSettings, attempt };
+  });
+}
+
+export type SettingsRead = { key: 'bullhornPolicyRead' | 'bullhornPreferenceRead'; id: string };
+
+export async function assertLatestRead(read?: SettingsRead) {
+  if (read && (await storage.get(read.key))[read.key] !== read.id) {
+    throw new Error('Bullhorn settings read superseded');
+  }
+}
+
+export async function completeUif<T>(binding: ContactSession, sent: string, response: Response,
+  revoked: boolean, decode: () => T, apply?: (result: T) => Platform, readMarker?: SettingsRead): Promise<T> {
+  return withCurrentSession(binding, async current => {
+    if (revoked && sent === current.token) {
+      await storage.remove([key, ...sharedKeys]);
+      document.querySelector<HTMLIFrameElement>('#rc-widget-adapter-frame')?.contentWindow?.postMessage({
+        type: 'rc-adapter-update-authorization-status', authorized: false,
+      }, '*');
+      showNotification({ level: 'warning', message: 'User session expired. Please connect again.' });
+    }
+    if (response.status !== 200) throw new Error('Bullhorn request failed');
+    await assertLatestRead(readMarker);
+    const result = decode();
+    const changes = apply?.(result) ?? {};
+    const token = response.headers.get('x-refreshed-jwt-token');
+    if (sent && token?.trim() && current.token === sent) changes[key] = { ...current, token };
+    if (Object.keys(changes).length) await storage.set(changes);
+    return result;
+  });
 }
 
 type ContactResult = {

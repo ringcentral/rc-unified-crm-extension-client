@@ -1,3 +1,4 @@
+import { uifOrigin } from '../../../../service/bullhornAuth';
 import adminCore from '../../../../core/admin';
 import { showNotification } from '../../../../lib/util';
 import { getPlatformAccountDataKeys } from '../../../../lib/accountData';
@@ -17,7 +18,7 @@ async function onEvent({ manifest, platform }: UnknownRecord): Promise<void> {
             keys: dataKeys,
             forceRefresh: true
         });
-        showNotification({ level: 'success', message: 'Account data refreshed.', ttl: 3000 });
+        showNotification({ level: 'success', message: uifOrigin(platform?.name, platform) ? 'Account data loaded.' : 'Account data refreshed.', ttl: 3000 });
     }
     catch (e) {
         console.error('Error refreshing account data:', e);

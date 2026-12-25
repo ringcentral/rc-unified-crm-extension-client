@@ -1,3 +1,4 @@
+import { uifOrigin } from '../../service/bullhornAuth';
 import adminIcon from '../../images/adminIcon.png';
 import adminIconActive from '../../images/adminIcon_active.png';
 import adminIconDark from '../../images/adminIcon_dark.png';
@@ -7,7 +8,8 @@ import { getPlatformAccountDataKeys } from '../../lib/accountData';
 
 type UnknownRecord = Record<string, any>;
 
-function getAdminPageRender({ platform }: UnknownRecord): UnknownRecord {
+function getAdminPageRender({ platform, platformName = platform.name }: UnknownRecord): UnknownRecord {
+    const uif = uifOrigin(platformName, platform);
     const hasManagedAuthFields = platform.auth?.type === 'apiKey'
         && (platform.auth?.apiKey?.page?.content ?? []).some((field: UnknownRecord) => field?.managed);
     const hasManagedOAuth = authCore.isAdminManagedOAuthEnabled(platform);
@@ -46,14 +48,14 @@ function getAdminPageRender({ platform }: UnknownRecord): UnknownRecord {
                             const: "managedOAuth",
                             title: 'Managed OAuth',
                         }] : [],
-                        ...platform.serverSideLogging ? [{
+                        ...!uif && platform.serverSideLogging ? [{
                             const: "serverSideLoggingSetting",
                             title: t('pages.admin.serverSideLogging'),
                         }] : [],
-                        {
+                        ...!uif ? [{
                             const: "plugins",
                             title: t('pages.admin.plugins'),
-                        }
+                        }] : []
                     ]
                 }
             }

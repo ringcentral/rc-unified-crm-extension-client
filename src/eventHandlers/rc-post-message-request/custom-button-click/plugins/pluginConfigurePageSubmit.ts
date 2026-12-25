@@ -1,4 +1,5 @@
 import { trackPluginEvent } from '../../../../lib/analytics';
+import { selectedUif } from '../../../../service/bullhornAuth';
 import { refreshUserSettings } from '../../../../core/user';
 import { getRcInfo, showNotification } from '../../../../lib/util';
 import { getMergedPluginConfigFromFormData, getMissingRequiredPluginConfigFields } from '../../../../components/pluginConfigurePage';
@@ -18,6 +19,7 @@ function getWidgetFrameWindow(): Window {
 }
 
 export async function onEvent({ data, manifest, platformInfo, platformName, platform }: EventOptions): Promise<void> {
+  if (await selectedUif()) return;
   void manifest;
   void platformInfo;
   void platformName;

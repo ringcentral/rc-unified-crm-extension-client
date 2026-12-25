@@ -1,5 +1,7 @@
 import { showNotification } from '../lib/util';
 import authCore from '../core/auth';
+import { syncBullhorn } from '../service/bullhornSync';
+import { uifOrigin } from '../service/bullhornAuth';
 import userCore from '../core/user';
 import adminCore from '../core/admin';
 import reportPage from '../components/reportPage/reportPage';
@@ -51,7 +53,10 @@ export async function onMessage({ request, sendResponse }: MessageHandlerOptions
         sendResponse({ result: 'error' });
         return;
       }
-      if (returnedToken.uif) break;
+      if (returnedToken.uif) {
+        await syncBullhorn(uifOrigin(platformInfo?.platformName, platform), true, request.uifAttempt);
+        break;
+      }
       try {
         await userCore.updateSSCLToken({ serverUrl: manifest.serverUrl, platform, token: returnedToken });
       }

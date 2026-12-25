@@ -1,9 +1,12 @@
 import axios from 'axios';
+import i18n from '../i18n';
+import { syncLocaleToEmbeddableWhenReady } from '../lib/embeddableLocale';
 import moment from 'moment';
 import { getRcAccessToken, refreshRCToken } from '../lib/util';
 import { getManifest as getManifestBase } from '../service/manifestService';
 import { getPlatformInfo } from '../service/platformService';
-import { uifOrigin } from '../service/bullhornAuth';
+import { preloadSettings, syncPreferences } from '../service/bullhornSettings';
+import { assertLatestRead, captureContactSession, contactSessionCurrent, selectedUif, uifOrigin, withCurrentSession } from '../service/bullhornAuth';
 import adminCore from './admin';
 import embeddableServices from '../service/embeddableServices';
 import reportPage from '../components/reportPage/reportPage';
@@ -75,7 +78,9 @@ async function getUserReportStats({ dateRange, customStartDate, customEndDate }:
     return reportStats;
 }
 
-async function preloadUserSettingsFromAdmin({ serverUrl }: UnknownRecord): Promise<any> {
+async function preloadUserSettingsFromAdmin({ serverUrl, origin }: UnknownRecord): Promise<any> {
+    const uif = origin || await selectedUif();
+    if (uif) return preloadSettings(uif);
     const { rcUserInfo } = (await chromeStorageLocal.get('rcUserInfo'));
     const rcAccountId = rcUserInfo?.rcAccountId ?? '';
     try {
@@ -89,6 +94,8 @@ async function preloadUserSettingsFromAdmin({ serverUrl }: UnknownRecord): Promi
 }
 
 async function getUserSettingsOnline({ serverUrl }: UnknownRecord): Promise<any> {
+    const origin = await selectedUif();
+    if (origin) return syncPreferences(await captureContactSession(origin));
     const { rcUserInfo } = (await chromeStorageLocal.get('rcUserInfo'));
     const rcAccountId = rcUserInfo?.rcAccountId ?? '';
     const getUserSettingsResponse = await axios.get(
@@ -97,6 +104,8 @@ async function getUserSettingsOnline({ serverUrl }: UnknownRecord): Promise<any>
 }
 
 async function uploadUserSettings({ serverUrl, userSettings, settingKeysToRemove }: UnknownRecord): Promise<any> {
+    const origin = await selectedUif();
+    if (origin) return syncPreferences(await captureContactSession(origin), userSettings, settingKeysToRemove);
     const { selectedRegion } = await chromeStorageLocal.get({ selectedRegion: 'US' });
     let userSettingsToUpload = userSettings;
     // TODO: Remove this legacy migration once all environments have fully switched to
@@ -140,20 +149,8 @@ function getEffectiveAutoLogCallValue(userSettings: UnknownRecord, isAdmin: bool
 }
 
 
-async function refreshUserSettings({ changedSettings, settingKeysToRemove = [], isAvoidForceChange = false }: UnknownRecord): Promise<any> {
-    const { crmAuthed, isAdmin } = await chromeStorageLocal.get({ crmAuthed: false, isAdmin: false });
-    if (!crmAuthed) {
-        return;
-    }
-    const manifest = await getManifest();
-    const platformInfo = await getPlatformInfo();
-    const platformName = platformInfo?.platformName ?? '';
-    // UIF authentication grants no access to legacy settings. The caller still applies local preferences.
-    if (uifOrigin(platformName, manifest?.platforms?.[platformName])) {
-        return;
-    }
+async function syncLegacySettings(manifest: UnknownRecord, changedSettings: UnknownRecord, settingKeysToRemove: string[]) {
     const rcAccessToken = getRcAccessToken();
-    const appointmentsSupported = !!manifest?.platforms?.[platformName]?.page?.appointment?.supported;
     let userSettings = await getUserSettingsOnline({ serverUrl: manifest.serverUrl, rcAccessToken });
     // TODO: Remove this mirroring once all UI/logic reads `overridingNumberFormat` directly and we no longer
     // need to support the legacy per-user `overridingPhoneNumberFormat/2/3` fields.
@@ -185,6 +182,35 @@ async function refreshUserSettings({ changedSettings, settingKeysToRemove = [], 
     }
     userSettings = await uploadUserSettings({ serverUrl: manifest.serverUrl, userSettings, settingKeysToRemove });
     await chrome.storage.local.set({ userSettings });
+    return userSettings;
+}
+
+async function refreshUserSettings({ binding, onSave, changedSettings, settingKeysToRemove = [], isAvoidForceChange = false }: UnknownRecord): Promise<any> {
+    const { crmAuthed, isAdmin } = await chromeStorageLocal.get({ crmAuthed: false, isAdmin: false });
+    if (!crmAuthed && !binding) {
+        return;
+    }
+    const manifest = await getManifest();
+    const platformInfo = await getPlatformInfo();
+    const platformName = platformInfo?.platformName ?? '';
+    const origin = binding?.origin || uifOrigin(platformName, manifest?.platforms?.[platformName]);
+    const appointmentsSupported = !!manifest?.platforms?.[platformName]?.page?.appointment?.supported;
+    const session = binding ?? (origin ? await captureContactSession(origin) : null);
+    let userSettings;
+    const preferenceRead = session ? crypto.randomUUID() : undefined;
+    if (session) {
+        if (!session.id) return;
+        userSettings = await syncPreferences(session, changedSettings, settingKeysToRemove, (effective, updates) => ({
+            // Commit only an editable choice confirmed by the effective read, under the same session guard.
+            ...(typeof updates.language?.value === 'string' && !settingKeysToRemove.includes('language')
+                && effective.language?.customizable !== false && effective.language?.value === updates.language.value
+                ? { languageOverride: updates.language.value } : {}),
+            notificationLevelSetting: getNotificationLevelSetting(effective).value,
+            c2dMatcherType: getC2DMatcherTypeSetting(effective).value,
+        }), preferenceRead, onSave);
+    } else {
+        userSettings = await syncLegacySettings(manifest, changedSettings, settingKeysToRemove);
+    }
     getWidgetFrame().contentWindow.postMessage({
         type: 'rc-adapter-update-features-flags',
         chat: getShowChatTabSetting(userSettings).value,
@@ -215,14 +241,25 @@ async function refreshUserSettings({ changedSettings, settingKeysToRemove = [], 
     }
     const notificationLevelSetting = getNotificationLevelSetting(userSettings).value;
     const c2dMatcherType = getC2DMatcherTypeSetting(userSettings).value;
-    await chrome.storage.local.set({ notificationLevelSetting, c2dMatcherType });
+    if (session) {
+        const previousLocale = i18n.getLocale();
+        const locale = await withCurrentSession(session, async () => {
+            await assertLatestRead({ key: 'bullhornPreferenceRead', id: preferenceRead! });
+            return i18n.restoreLocale();
+        });
+        if (locale !== previousLocale) await syncLocaleToEmbeddableWhenReady(locale);
+    } else {
+        await chrome.storage.local.set({ notificationLevelSetting, c2dMatcherType });
+    }
     const service = await embeddableServices.getServiceManifest();
+    if (session && !await contactSessionCurrent(session, preferenceRead)) throw new Error('Bullhorn settings changed');
     getWidgetFrame().contentWindow.postMessage({
         type: 'rc-adapter-register-third-party-service',
         service
     }, '*');
     // CallLogger ignores auto-log updates until the third-party service is ready.
     RCAdapter.setAutoLog({ call: getEffectiveAutoLogCallValue(userSettings, isAdmin), message: autoLogMessagesGroupTrigger })
+    if (session) return userSettings;
     // custom tabs
     const reportPageRender = reportPage.getReportsPageRender({ userStats: null, adminStats: null, userSettings });
     getWidgetFrame().contentWindow.postMessage({
@@ -393,9 +430,10 @@ function getopenContactPageAfterCreationSetting(userSettings) {
     }
 }
 
-function getDeveloperModeSetting(userSettings, developerModeLocal) {
+function getDeveloperModeSetting(userSettings, developerModeLocal, useEffective = false) {
+    const value = userSettings?.developerMode?.value;
     return {
-        value: (userSettings?.developerMode?.value || developerModeLocal) ?? false,
+        value: (useEffective ? value ?? developerModeLocal : value || developerModeLocal) ?? false,
         readOnly: userSettings?.developerMode?.customizable === undefined ? false : !userSettings?.developerMode?.customizable,
         readOnlyReason: !userSettings?.developerMode?.customizable ? 'This setting is managed by admin' : ''
     }

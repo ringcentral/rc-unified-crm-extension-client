@@ -45,6 +45,8 @@ describe('platformService', () => {
       isAdmin: true,
       crmAuthed: true,
       crmUserInfo: { name: 'Bullhorn user' },
+      userSettings: { note: { value: 'old' } },
+      adminSettings: { userSettings: {} },
       bullhornUifSession: { token: 'uif-token' },
       'platform-info': { platformName: 'bullhorn' },
       crm_extension_bullhornUsername: 'user',

@@ -5,7 +5,7 @@ import adminCore from '../../src/core/admin.ts';
 import embeddableServices from '../../src/service/embeddableServices.ts';
 import reportPage from '../../src/components/reportPage/reportPage.ts';
 import calldownPage from '../../src/components/calldownPage.ts';
-import { getRcAccessToken, refreshRCToken, responseMessage } from '../../src/lib/util.ts';
+import { getRcAccessToken, refreshRCToken, responseMessage, showNotification } from '../../src/lib/util.ts';
 import { loadModule } from '../helpers/loadModule';
 import { getWidgetFrameWindow, getWidgetPostMessages } from '../setup/widgetFrameMock';
 import { readStorage, seedStorage } from '../setup/storageHelpers';
@@ -32,9 +32,6 @@ vi.mock('../../src/lib/util.ts', () => ({
   refreshRCToken: vi.fn(async () => {}),
 }));
 
-vi.mock('../../src/i18n/index.ts', () => ({
-  default: { AUTO_LOCALE: 'auto', normalizeLocaleCode: String, applyLocaleCode: vi.fn() },
-}));
 vi.mock('../../src/lib/embeddableLocale.ts', () => ({ syncLocaleToEmbeddableWhenReady: vi.fn() }));
 vi.mock('../../src/components/appointmentsPage/appointmentsPage.ts', () => ({ default: {} }));
 vi.mock('../../src/components/admin/adminPage.ts', () => ({ default: {} }));
@@ -74,6 +71,10 @@ vi.mock('../../src/components/calldownPage.ts', () => ({
     getCalldownPageWithRecords: vi.fn(),
   },
 }));
+
+function projection(data: unknown, removed: string[] = []) {
+  return Response.json(data, { headers: { 'X-Bullhorn-Removed-Setting-Ids': JSON.stringify(removed) } });
+}
 
 function getPostedUserSettings(body: unknown): unknown {
   if (!body || typeof body !== 'object' || !('userSettings' in body)) {
@@ -136,10 +137,305 @@ describe('user service behavior', () => {
       });
       expect(axios.get).not.toHaveBeenCalled();
       expect(axios.post).not.toHaveBeenCalled();
-      expect(readStorage()).toMatchObject({ developerMode: true, languageOverride: 'fr-FR', crmAuthed: true });
+      expect(readStorage()).toMatchObject({ developerMode: true, crmAuthed: true });
+      expect(readStorage().languageOverride).toBeUndefined();
+      const language = { id: 'language', value: 'fr-FR' };
+      await handler.onEvent({ manifest, platformName: 'bullhorn',
+        data: { requestId: 'local-language', body: { setting: language, settings: [language] } } });
+      expect(readStorage().languageOverride).toBe('fr-FR');
       expect(responseMessage).toHaveBeenCalledWith('local', { data: 'ok' });
     } finally {
       vi.unstubAllEnvs();
+    }
+  });
+
+  it('discards a delayed restore after a save without republishing stale widget state', async () => {
+    const origin = 'https://cae.example';
+    const info = { platformName: 'bullhorn' };
+    const binding = { origin, owner: '123', id: 'A' };
+    const saved = { showChatTab: { value: true } };
+    let finish: (response: Response) => void;
+    const delayed = new Promise<Response>(resolve => { finish = resolve; });
+    const http = vi.fn().mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(Response.json({ userSettings: saved })).mockResolvedValueOnce(projection(saved));
+    vi.stubEnv('BULLHORN_UIF_ORIGIN', origin);
+    vi.stubGlobal('fetch', http);
+    vi.stubGlobal('navigator', { locks: { request: (_, run) => run() } });
+    try {
+      vi.mocked(getManifest).mockResolvedValue({ platforms: { bullhorn: { auth: { type: 'oauth' } } } });
+      vi.mocked(getPlatformInfo).mockResolvedValue(info);
+      localStorage.setItem('sdk-rc-widgetplatform', JSON.stringify({ owner_id: '123' }));
+      seedStorage({ bullhornProjection: { id: 'initial', removedIds: [] }, crmAuthed: true, 'platform-info': info, bullhornUifSession: { ...binding, token: 'app' } });
+      const user = await loadUserCore();
+      const restore = user.refreshUserSettings({ binding });
+      await vi.waitFor(() => expect(http).toHaveBeenCalledTimes(1));
+      await user.refreshUserSettings({ binding, changedSettings: saved });
+      const count = getWidgetPostMessages().length;
+      expect(count).toBeGreaterThan(0);
+      finish(Response.json({ showChatTab: { value: false } }));
+      await expect(restore).rejects.toThrow('superseded');
+      expect(readStorage().userSettings).toEqual(saved);
+      expect(getWidgetPostMessages()).toHaveLength(count);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('honors a false UIF developer lock over local true on save and restore', async () => {
+    const origin = 'https://cae.example';
+    const manifest = { platforms: { bullhorn: { auth: { type: 'oauth' } } } };
+    const info = { platformName: 'bullhorn' };
+    const binding = { origin, owner: '123', id: 'A' };
+    const setting = { id: 'developerMode', value: true };
+    const effective = { developerMode: { value: false, customizable: false } };
+    const http = vi.fn().mockResolvedValueOnce(Response.json({ userSettings: { developerMode: { value: true } } }))
+      .mockResolvedValueOnce(projection(effective)).mockResolvedValueOnce(projection(effective));
+    vi.stubEnv('BULLHORN_UIF_ORIGIN', origin);
+    vi.stubGlobal('fetch', http);
+    vi.stubGlobal('navigator', { locks: { request: (_, run) => run() } });
+    try {
+      vi.mocked(getManifest).mockResolvedValue(manifest);
+      vi.mocked(getPlatformInfo).mockResolvedValue(info);
+      localStorage.setItem('sdk-rc-widgetplatform', JSON.stringify({ owner_id: binding.owner }));
+      seedStorage({ bullhornProjection: { id: 'initial', removedIds: [] }, crmAuthed: true, developerMode: true, 'platform-info': info, bullhornUifSession: { ...binding, token: 'app' } });
+      const user = await loadUserCore();
+      const handler = await loadModule('../../src/eventHandlers/rc-post-message-request/settings.ts');
+      await handler.onEvent({ manifest, ...info, data: { requestId: 'dev', body: { setting, settings: [setting] } } });
+      expect(responseMessage).toHaveBeenCalledWith('dev', { data: 'error' });
+      expect(readStorage()).toMatchObject({ developerMode: true, userSettings: effective });
+      await user.refreshUserSettings({ binding });
+      expect(readStorage()).toMatchObject({ developerMode: true, userSettings: effective });
+      expect(user.getDeveloperModeSetting(effective, true, true)).toMatchObject({ value: false, readOnly: true });
+      expect(user.getDeveloperModeSetting({}, true, true).value).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    { edit: 'note group', note: 'Inbound', language: 'auto', expected: { bullhornInboundCallNoteAction: { value: 'Inbound' } } },
+    { edit: 'unchanged tree', note: '', language: 'auto', expected: null },
+    { edit: 'unchanged language section', note: '', language: 'auto', expected: null },
+    { edit: 'explicit language', note: '', language: 'ja-JP', expected: { language: { value: 'ja-JP' } } },
+  ])('saves only changed UIF leaves for $edit when the language section shares its child ID', async ({ edit, note, language, expected }) => {
+    const origin = 'https://cae.example';
+    const manifest = { platforms: { bullhorn: { auth: { type: 'oauth' } } } };
+    const info = { platformName: 'bullhorn' };
+    const tree = (action: string, locale: string) => [
+      { id: 'bullhornDefaultNoteAction', items: [{ id: 'bullhornInboundCallNoteAction', value: action }] },
+      { id: 'language', items: [{ id: 'language', value: locale }] },
+    ];
+    const posts: unknown[] = [];
+    let stored = {};
+    const http = vi.fn(async (_url: string, init: RequestInit) => {
+      if (init.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        posts.push(body);
+        stored = body.userSettings;
+        return Response.json({ userSettings: stored });
+      }
+      return projection(stored);
+    });
+    vi.stubEnv('BULLHORN_UIF_ORIGIN', origin);
+    vi.stubGlobal('navigator', { locks: { request: (_, run) => run() } });
+    vi.stubGlobal('fetch', http);
+    try {
+      vi.mocked(getManifest).mockResolvedValue(manifest);
+      vi.mocked(getPlatformInfo).mockResolvedValue(info);
+      vi.mocked(embeddableServices.getServiceManifest).mockResolvedValue({ settings: tree('', 'auto') });
+      localStorage.setItem('sdk-rc-widgetplatform', JSON.stringify({ owner_id: '123' }));
+      seedStorage({ bullhornProjection: { id: 'initial', removedIds: [] }, crmAuthed: true, languageOverride: 'fr-FR', userSettings: {}, 'platform-info': info,
+        bullhornUifSession: { origin, owner: '123', id: 'A', token: 'app' } });
+      await loadUserCore();
+      const handler = await loadModule('../../src/eventHandlers/rc-post-message-request/settings.ts');
+      const settings = tree(note, language);
+      const setting = edit === 'unchanged language section' ? settings[1] : note ? settings[0] : undefined;
+      await handler.onEvent({ manifest, ...info, data: { requestId: 'tree', body: { setting, settings } } });
+      expect(posts).toEqual(expected ? [{ userSettings: expected, settingKeysToRemove: [] }] : []);
+      expect(http).toHaveBeenLastCalledWith(origin + '/user/settings', expect.objectContaining({ method: 'GET' }));
+      expect(readStorage().languageOverride).toBe(language === 'auto' ? 'fr-FR' : language);
+      if (expected) expect(responseMessage).toHaveBeenCalledWith('tree', { data: 'ok' });
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(['en-US', undefined])('keeps managed language separate from local %s across a note save and UIF owner change', async languageOverride => {
+    const origin = 'https://cae.example';
+    const manifest = { platforms: { bullhorn: { auth: { type: 'oauth' } } } };
+    const info = { platformName: 'bullhorn' };
+    const first = { origin, owner: '123', id: 'A' };
+    const next = { origin, owner: '456', id: 'B' };
+    const managed = { language: { value: 'fr-FR', customizable: false } };
+    const setting = { id: 'bullhornInboundCallNoteAction', value: 'Inbound' };
+    vi.stubEnv('BULLHORN_UIF_ORIGIN', origin);
+    vi.stubGlobal('navigator', { locks: { request: (_, run) => run() } });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ userSettings: {} }))
+      .mockResolvedValueOnce(projection(managed))
+      .mockResolvedValueOnce(Response.json({ returnMessage: 'Disconnected' }))
+      .mockResolvedValueOnce(projection({ language: { value: 'de-DE' } }))
+      .mockResolvedValueOnce(Response.json({ userSettings: { language: { value: 'ja-JP' } } }))
+      .mockResolvedValueOnce(projection({ language: { value: 'ja-JP' } })));
+    try {
+      vi.mocked(getManifest).mockResolvedValue(manifest);
+      vi.mocked(getPlatformInfo).mockResolvedValue(info);
+      localStorage.setItem('sdk-rc-widgetplatform', JSON.stringify({ owner_id: first.owner }));
+      seedStorage({ bullhornProjection: { id: 'initial', removedIds: [] }, crmAuthed: true, languageOverride, userSettings: managed, 'platform-info': info,
+        bullhornUifSession: { ...first, token: 'first' } });
+      const user = await loadUserCore();
+      const handler = await loadModule('../../src/eventHandlers/rc-post-message-request/settings.ts');
+      const { logoutUif } = await import('../../src/service/bullhornAuth.ts');
+      const { default: i18n } = await import('../../src/i18n/index.ts');
+      const settings = [setting, { id: 'language', value: 'fr-FR', readOnly: true }];
+      await handler.onEvent({ manifest, ...info, data: { requestId: 'note', body: { setting, settings } } });
+      expect(i18n.getLocale()).toBe('fr-FR');
+      expect(readStorage().languageOverride).toBe(languageOverride);
+      await logoutUif(origin, false);
+      localStorage.setItem('sdk-rc-widgetplatform', JSON.stringify({ owner_id: next.owner }));
+      await chrome.storage.local.set({ crmAuthed: true, bullhornUifSession: { ...next, token: 'next' } });
+      await user.refreshUserSettings({ binding: next });
+      expect(i18n.getLocale()).toBe(languageOverride ?? 'de-DE');
+
+      const language = { id: 'language', value: 'ja-JP' };
+      await handler.onEvent({ manifest, ...info, data: { requestId: 'language', body: { setting: language, settings: [language] } } });
+      expect(readStorage().languageOverride).toBe('ja-JP');
+      expect(i18n.getLocale()).toBe('ja-JP');
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves the local developer mode fallback across UIF logout and owner changes', async () => {
+    const origin = 'https://cae.example';
+    const info = { platformName: 'bullhorn' };
+    const first = { origin, owner: '123', id: 'A' };
+    const next = { origin, owner: '456', id: 'B' };
+    const managed = { developerMode: { value: true, customizable: false } };
+    vi.stubEnv('BULLHORN_UIF_ORIGIN', origin);
+    vi.stubGlobal('navigator', { locks: { request: (_, run) => run() } });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(projection(managed))
+      .mockResolvedValueOnce(Response.json({ returnMessage: 'Disconnected' }))
+      .mockResolvedValueOnce(projection({})));
+    try {
+      vi.mocked(getManifest).mockResolvedValue({ platforms: { bullhorn: { auth: { type: 'oauth' } } } });
+      vi.mocked(getPlatformInfo).mockResolvedValue(info);
+      localStorage.setItem('sdk-rc-widgetplatform', JSON.stringify({ owner_id: first.owner }));
+      seedStorage({ crmAuthed: true, developerMode: false, 'platform-info': info, bullhornUifSession: { ...first, token: 'first' } });
+      const user = await loadUserCore();
+      const { logoutUif } = await import('../../src/service/bullhornAuth.ts');
+      const developerSetting = () => {
+        const { userSettings, developerMode } = readStorage();
+        return user.getDeveloperModeSetting(userSettings, developerMode, true);
+      };
+      await user.refreshUserSettings({ binding: first });
+      expect(developerSetting()).toMatchObject({ value: true, readOnly: true });
+      await logoutUif(origin, false);
+      expect(readStorage().userSettings).toBeUndefined();
+
+      localStorage.setItem('sdk-rc-widgetplatform', JSON.stringify({ owner_id: next.owner }));
+      await chrome.storage.local.set({ crmAuthed: true, bullhornUifSession: { ...next, token: 'next' } });
+      await user.refreshUserSettings({ binding: next });
+      expect(readStorage().userSettings).toEqual({});
+      expect(developerSetting()).toMatchObject({ value: false, readOnly: false });
+      expect(readStorage().developerMode).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([true, false])('never confirms a protected widget edit or deletion after admin denial (removed %s)', async removed => {
+    const origin = 'https://cae.example';
+    const manifest = { platforms: { bullhorn: { auth: { type: 'oauth' } } } };
+    const info = { platformName: 'bullhorn' };
+    const binding = { origin, owner: '123', id: 'A' };
+    const id = 'bullhornInboundCallNoteAction';
+    const setting = { id, value: 'Edit' };
+    const outbound = { id: 'bullhornOutboundCallNoteAction', value: 'Outbound' };
+    const ids = removed ? [id] : [];
+    const effective = { oneTimeLog: { value: true }, ...(removed ? {} : { [id]: { value: 'Managed', customizable: false } }) };
+    const personal = { oneTimeLog: { value: true }, [id]: { value: 'Personal', customizable: true }, [outbound.id]: { value: outbound.value } };
+    const http = vi.fn().mockResolvedValueOnce(new Response('', { status: 403 }))
+      .mockResolvedValueOnce(projection(effective, ids)).mockResolvedValueOnce(projection(effective, ids))
+      .mockResolvedValueOnce(Response.json({ userSettings: personal }))
+      .mockResolvedValueOnce(projection({ ...effective, [outbound.id]: personal[outbound.id] }, ids))
+      .mockResolvedValueOnce(projection(personal));
+    vi.stubEnv('BULLHORN_UIF_ORIGIN', origin);
+    vi.stubGlobal('fetch', http);
+    vi.stubGlobal('navigator', { locks: { request: (_, run) => run() } });
+    try {
+      vi.mocked(getManifest).mockResolvedValue(manifest);
+      vi.mocked(getPlatformInfo).mockResolvedValue(info);
+      localStorage.setItem('sdk-rc-widgetplatform', JSON.stringify({ owner_id: binding.owner }));
+      seedStorage({ crmAuthed: true, 'platform-info': info, bullhornUifSession: { ...binding, token: 'app' },
+        isAdmin: true, adminSettings: { userSettings: {} }, userSettings: effective, bullhornProjection: { id: 'initial', removedIds: ids } });
+      const user = await loadUserCore();
+      const { readPolicy } = await import('../../src/service/bullhornSettings');
+      await expect(readPolicy(binding)).rejects.toThrow();
+      expect(getWidgetPostMessages().map(entry => entry.message)).toContainEqual(expect.objectContaining({ page: expect.objectContaining({ id: 'adminPage', hidden: true }) }));
+      const handler = await loadModule('../../src/eventHandlers/rc-post-message-request/settings.ts');
+      vi.mocked(showNotification).mockClear();
+      for (const body of [{ setting, settings: [setting] }, { settings: [], settingKeysToRemove: [id] }]) {
+        await handler.onEvent({ manifest, ...info, data: { requestId: 'blocked', body } });
+        expect(http.mock.calls.some(([, init]) => init.method === 'POST')).toBe(false);
+        expect(responseMessage).toHaveBeenCalledWith('blocked', { data: 'error' });
+      }
+      expect(showNotification).not.toHaveBeenCalledWith(expect.objectContaining({ level: 'success' }));
+      const group = { id: 'notes', items: [setting, outbound] };
+      vi.mocked(embeddableServices.getServiceManifest).mockResolvedValue({ settings: [
+        { id: 'notes', items: [{ id: outbound.id, value: '' }, { id, value: 'Managed', readOnly: true }] },
+      ] });
+      await handler.onEvent({ manifest, ...info, data: { requestId: 'mixed',
+        body: { setting: group, settings: [group], settingKeysToRemove: [id] } } });
+      const posts = http.mock.calls.filter(([, init]) => init.method === 'POST');
+      expect(posts.map(([, init]) => JSON.parse(init.body))).toEqual([
+        { userSettings: { [outbound.id]: { value: 'Outbound' } }, settingKeysToRemove: [] },
+      ]);
+      await user.refreshUserSettings({ binding });
+      expect(readStorage().userSettings).toEqual(personal);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('posts only the edited Bullhorn ID and withholds success when the reload locks it', async () => {
+    const origin = 'https://cae.example';
+    const manifest = { serverUrl: 'https://server.example', platforms: { bullhorn: { auth: { type: 'oauth' } } } };
+    const info = { platformName: 'bullhorn' };
+    const setting = { id: 'bullhornInboundCallNoteAction', value: 'Inbound' };
+    const effective = { [setting.id]: { value: 'Managed', customizable: false } };
+    const http = vi.fn().mockResolvedValueOnce(Response.json({ userSettings: {} }))
+      .mockResolvedValueOnce(projection(effective)).mockResolvedValueOnce(Response.json({ successful: false }));
+    vi.stubEnv('BULLHORN_UIF_ORIGIN', origin);
+    vi.stubGlobal('fetch', http);
+    vi.stubGlobal('navigator', { locks: { request: (_, run) => run() } });
+    try {
+      vi.mocked(getManifest).mockResolvedValue(manifest);
+      vi.mocked(getPlatformInfo).mockResolvedValue(info);
+      localStorage.setItem('sdk-rc-widgetplatform', JSON.stringify({ owner_id: '123' }));
+      seedStorage({ bullhornProjection: { id: 'initial', removedIds: [] }, crmAuthed: true, 'platform-info': info, bullhornUifSession: { origin, owner: '123', id: 'A', token: 'app' } });
+      vi.resetModules();
+      const handler = await loadModule('../../src/eventHandlers/rc-post-message-request/settings.ts');
+      const body = { setting, settings: [{ items: [{ items: [setting, { id: 'default', value: false }] }] }] };
+      await handler.onEvent({ manifest, ...info, data: { requestId: 'saved', body } });
+      expect(JSON.parse(http.mock.calls[0][1].body)).toEqual({
+        userSettings: { [setting.id]: { value: setting.value } }, settingKeysToRemove: [],
+      });
+      expect(readStorage().userSettings).toEqual(effective);
+      expect(responseMessage).toHaveBeenCalledWith('saved', { data: 'error' });
+      expect(RCAdapter.setAutoLog).toHaveBeenCalled();
+      await handler.onEvent({ manifest, ...info, data: { requestId: 'failed', body } });
+      expect(responseMessage).toHaveBeenCalledWith('failed', { data: 'error' });
+      expect(readStorage().userSettings).toEqual(effective);
+      expect(axios.post).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
     }
   });
 

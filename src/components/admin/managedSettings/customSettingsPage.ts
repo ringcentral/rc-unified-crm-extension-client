@@ -1,6 +1,10 @@
 type UnknownRecord = Record<string, any>;
 
-function getCustomSettingsPageRender({ crmManifest, adminUserSettings, userSettings }: UnknownRecord): UnknownRecord | null {
+function customizable(entry: UnknownRecord | undefined, uif: boolean) {
+    return uif && entry ? entry.customizable === true : entry?.customizable ?? true;
+}
+
+function getCustomSettingsPageRender({ crmManifest, adminUserSettings, userSettings, uif = false }: UnknownRecord): UnknownRecord | null {
     if (!crmManifest?.settings) {
         return null;
     }
@@ -33,6 +37,7 @@ function getCustomSettingsPageRender({ crmManifest, adminUserSettings, userSetti
             "ui:variant": "title2"
         }
         for (const setting of section.items) {
+            if (uif && adminUserSettings?.[setting.id]?.isRemoved) continue;
             switch (setting.type) {
                 case 'warning':
                     page.schema.properties[setting.id] = {
@@ -61,7 +66,7 @@ function getCustomSettingsPageRender({ crmManifest, adminUserSettings, userSetti
                         }
                     };
                     page.formData[setting.id] = {
-                        customizable: adminUserSettings?.[setting.id]?.customizable ?? true,
+                        customizable: customizable(adminUserSettings?.[setting.id], uif),
                         value: adminUserSettings?.[setting.id]?.value ?? setting.defaultValue
                     };
                     page.uiSchema[setting.id] = {
@@ -70,7 +75,7 @@ function getCustomSettingsPageRender({ crmManifest, adminUserSettings, userSetti
                     break;
                 case 'option':
                     page.formData[setting.id] = {
-                        customizable: adminUserSettings?.[setting.id]?.customizable ?? true,
+                        customizable: customizable(adminUserSettings?.[setting.id], uif),
                         value: adminUserSettings?.[setting.id]?.value ?? setting?.defaultValue
                     };
                     if (setting.dynamicOptions) {
@@ -136,7 +141,7 @@ function getCustomSettingsPageRender({ crmManifest, adminUserSettings, userSetti
     }
 
     // Also surface overriding number format here (moved from Managed settings -> Call-pop)
-    if (adminUserSettings?.overridingNumberFormat) {
+    if (adminUserSettings?.overridingNumberFormat && !(uif && adminUserSettings.overridingNumberFormat.isRemoved)) {
         page.schema.properties.overridingNumberFormatTitle = {
             type: 'string',
             description: 'Overriding number format'
@@ -157,7 +162,7 @@ function getCustomSettingsPageRender({ crmManifest, adminUserSettings, userSetti
             type: 'boolean',
             title: 'Customizable by user'
         }
-        page.formData.overridingNumberFormatCustomizable = adminUserSettings?.overridingNumberFormat?.customizable ?? true;
+        page.formData.overridingNumberFormatCustomizable = customizable(adminUserSettings.overridingNumberFormat, uif);
 
         const buildFormatterField = (id, title, value) => {
             page.schema.properties[id] = {

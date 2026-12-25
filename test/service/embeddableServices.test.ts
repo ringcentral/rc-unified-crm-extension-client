@@ -201,6 +201,48 @@ async function loadEmbeddableServices({
   };
 }
 
+it('hides removed Bullhorn controls before defaults and restores editable personal values on unlock', async () => {
+  const id = 'bullhornInboundCallNoteAction';
+  const bullhorn = { ...manifest().platforms.googleSheets, name: 'bullhorn', auth: { type: 'oauth' },
+    settings: [{ id: 'notes', items: [{ id, type: 'inputField', defaultValue: '' }] }] };
+  const getCustomSetting = vi.fn((map, key, fallback) => setting(map[key]?.value ?? fallback));
+  const { embeddableServices } = await loadEmbeddableServices({
+    manifestValue: { ...manifest(), platforms: { bullhorn } }, platformInfo: { platformName: 'bullhorn' },
+    userCoreOverrides: { getCustomSetting },
+  });
+  const render = async (userSettings, removedIds: string[]) => {
+    seedStorage({ userSettings, bullhornProjection: { removedIds }, isAdmin: false });
+    const service = await embeddableServices.getServiceManifest();
+    return service.settings.find(group => group.id === 'notes')?.items[0];
+  };
+  try {
+    vi.stubEnv('BULLHORN_UIF_ORIGIN', 'https://cae.example');
+    expect(await render({}, [id])).toBeUndefined();
+    expect(getCustomSetting).not.toHaveBeenCalled();
+    expect(await render({ [id]: { value: 'Managed', customizable: false } }, [])).toMatchObject({ value: 'Managed', readOnly: true });
+    expect(await render({ [id]: { value: 'Personal', customizable: true } }, [])).toMatchObject({ value: 'Personal', readOnly: false });
+    expect(await render({}, [])).toMatchObject({ value: '', readOnly: false });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it('exposes the personal Plugins button only on the legacy Bullhorn route', async () => {
+  const bullhorn = { ...manifest().platforms.googleSheets, name: 'bullhorn', auth: { type: 'oauth' } };
+  const { embeddableServices } = await loadEmbeddableServices({
+    manifestValue: { ...manifest(), platforms: { bullhorn } }, platformInfo: { platformName: 'bullhorn' },
+  });
+  try {
+    for (const origin of ['', 'https://cae.example']) {
+      vi.stubEnv('BULLHORN_UIF_ORIGIN', origin);
+      const service = await embeddableServices.getServiceManifest();
+      expect(service.settings.some(item => item.id === 'openInstalledPluginListPage')).toBe(!origin);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 async function loadAuthedAdminServiceManifest() {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-01-15T08:00:00Z'));

@@ -1,3 +1,5 @@
+import { isPolicyForm, resolvePolicyForm, savePolicyForm } from '../../../../service/bullhornAdminForm';
+import { uifOrigin } from '../../../../service/bullhornAuth';
 import adminCore from '../../../../core/admin';
 import userCore from '../../../../core/user';
 import { showNotification } from '../../../../lib/util';
@@ -19,19 +21,25 @@ function getWidgetFrameWindow(): Window {
 
 export async function onEvent({ data, manifest, platformInfo, platformName, platform, responseMessage }: EventOptions): Promise<void> {
   void platformInfo;
-  void platformName;
+  const origin = uifOrigin(platformName ?? platform?.name, platform);
+  const { id, formData } = data.body.button;
+  const snapshot = origin ? await resolvePolicyForm(origin, id, formData) : undefined;
+  const binding = snapshot?.binding;
   window.postMessage({ type: 'rc-log-modal-loading-on' }, '*');
   const { adminSettings } = await chrome.storage.local.get('adminSettings') as { adminSettings: UnknownRecord };
-  const settingDataKeys = Object.keys(data.body.button.formData);
+  if ((origin || isPolicyForm(formData)) && (!snapshot || !adminSettings?.userSettings)) {
+    showNotification({ level: 'error', message: 'Reload administrator settings before saving.' });
+    window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
+    responseMessage(data.requestId, { data: 'error' });
+    return;
+  }
   if (!adminSettings.userSettings) {
     adminSettings.userSettings = {};
   }
-  for (const k of settingDataKeys) {
-    adminSettings.userSettings[k] = data.body.button.formData[k];
-  }
+  if (!binding) Object.assign(adminSettings.userSettings, formData);
 
   // Map custom settings override format fields back into overridingNumberFormat object
-  if (data.body.button.id === 'customSettingsPage') {
+  if (!binding && id === 'customSettingsPage') {
     const f = data.body.button.formData;
     if (f.overridingNumberFormatCustomizable !== undefined || f.overridingNumberFormat1 || f.overridingNumberFormat2 || f.overridingNumberFormat3) {
       adminSettings.userSettings.overridingNumberFormat = {
@@ -49,18 +57,25 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
     }
   }
 
-  await chrome.storage.local.set({ adminSettings });
   try {
-    await adminCore.uploadAdminSettings({ serverUrl: manifest.serverUrl, adminSettings });
-    await userCore.refreshUserSettings({});
+    if (snapshot && binding) {
+      await savePolicyForm(snapshot, formData, adminCore.uploadAdminSettings);
+      await userCore.refreshUserSettings({ binding });
+      responseMessage(data.requestId, { data: 'ok' });
+    } else {
+      await chrome.storage.local.set({ adminSettings });
+      await adminCore.uploadAdminSettings({ serverUrl: manifest.serverUrl, adminSettings });
+      await userCore.refreshUserSettings({});
+    }
   } catch (error) {
-    console.error('Error uploading admin settings:', error);
+    if (binding) responseMessage(data.requestId, { data: 'error' });
+    else console.error('Error uploading admin settings:', error);
     showNotification({ level: 'error', message: 'Failed to save settings. Please try again.', ttl: 3000 });
     window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
     return;
   }
   const serverSideLoggingEnabled = adminSettings?.userSettings?.serverSideLogging?.enable ?? false;
-  if (data.body.button.id === 'callLogDetailsSettingPage' && serverSideLoggingEnabled) {
+  if (!binding && data.body.button.id === 'callLogDetailsSettingPage' && serverSideLoggingEnabled) {
     // Response to widget to avoid timeout error
     responseMessage(data.requestId, { data: 'ok' });
     let serverSideLoggingSubscribed = false;

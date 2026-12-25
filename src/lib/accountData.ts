@@ -1,3 +1,5 @@
+import { uifOrigin } from '../service/bullhornAuth';
+
 type UnknownRecord = Record<string, any>;
 
 function getPageAccountDataFields(platform: UnknownRecord): UnknownRecord[] {
@@ -10,6 +12,7 @@ function getPageAccountDataFields(platform: UnknownRecord): UnknownRecord[] {
 }
 
 function getPlatformAccountDataKeys(platform: UnknownRecord): string[] {
+  if (uifOrigin(platform?.name, platform)) return ['bullhornData'];
   const adminKeys = getAdminAccountDataKeys(platform);
   const pageKeys = getPageAccountDataFields(platform).flatMap(field => [
     ...(field.accountDataKey ? [field.accountDataKey] : []),

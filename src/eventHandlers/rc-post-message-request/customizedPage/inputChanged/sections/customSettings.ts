@@ -1,3 +1,5 @@
+import { openAdminForm } from '../../../../../service/bullhornAdminForm';
+import { uifOrigin } from '../../../../../service/bullhornAuth';
 import customSettingsPage from '../../../../../components/admin/managedSettings/customSettingsPage';
 
 type UnknownRecord = Record<string, any>;
@@ -18,13 +20,13 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
   void data;
   void manifest;
   void platformInfo;
-  void platformName;
-  const { adminSettings } = await chrome.storage.local.get('adminSettings') as { adminSettings?: UnknownRecord };
+  const uif = !!uifOrigin(platformName ?? platform.name, platform);
+  const { adminSettings, bindPage } = await openAdminForm(platformName, platform);
   const { userSettings } = await chrome.storage.local.get('userSettings') as { userSettings?: UnknownRecord };
-  const customSettingsPageRender = customSettingsPage.getCustomSettingsPageRender({ crmManifest: platform, adminUserSettings: adminSettings?.userSettings, userSettings });
+  const customSettingsPageRender = customSettingsPage.getCustomSettingsPageRender({ crmManifest: platform, adminUserSettings: adminSettings?.userSettings, userSettings, uif });
   getWidgetFrameWindow().postMessage({
     type: 'rc-adapter-register-customized-page',
-    page: customSettingsPageRender,
+    page: bindPage(customSettingsPageRender),
   });
   getWidgetFrameWindow().postMessage({
     type: 'rc-adapter-navigate-to',

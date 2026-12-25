@@ -1,3 +1,4 @@
+import { openAdminForm } from '../../../../../service/bullhornAdminForm';
 import customizeTabsSettingPage from '../../../../../components/admin/generalSettings/customizeTabsSettingPage';
 
 type UnknownRecord = Record<string, any>;
@@ -17,12 +18,11 @@ function getWidgetFrameWindow(): Window {
 export async function onEvent({ data, manifest, platformInfo, platformName, platform }: EventOptions): Promise<void> {
   void data;
   void platformInfo;
-  void platform;
-  const { adminSettings } = await chrome.storage.local.get('adminSettings') as { adminSettings?: UnknownRecord };
+  const { adminSettings, bindPage } = await openAdminForm(platformName, platform);
   const customizeTabsSettingPageRender = customizeTabsSettingPage.getCustomizeTabsSettingPageRender({ adminUserSettings: adminSettings?.userSettings, manifest, platformName });
   getWidgetFrameWindow().postMessage({
     type: 'rc-adapter-register-customized-page',
-    page: customizeTabsSettingPageRender,
+    page: bindPage(customizeTabsSettingPageRender),
   });
   getWidgetFrameWindow().postMessage({
     type: 'rc-adapter-navigate-to',

@@ -1,3 +1,5 @@
+import { captureContactSession, contactSessionCurrent, selectedUif, uifOrigin } from '../service/bullhornAuth';
+import { readOptions, readPolicy, savePolicy } from '../service/bullhornSettings';
 import axios from 'axios';
 import moment from 'moment';
 import adminPage from '../components/admin/adminPage'
@@ -30,6 +32,8 @@ function getJwtAuthorizationConfig(jwtToken?: string): UnknownRecord {
 }
 
 async function getAdminSettings({ serverUrl }: UnknownRecord): Promise<UnknownRecord | null> {
+    const origin = await selectedUif();
+    if (origin) return readPolicy(await captureContactSession(origin));
     try {
         const getAdminSettingsResponse = await axios.get(
             `${serverUrl}/admin/settings`,
@@ -42,7 +46,10 @@ async function getAdminSettings({ serverUrl }: UnknownRecord): Promise<UnknownRe
     }
 }
 
-async function uploadAdminSettings({ serverUrl, adminSettings }: UnknownRecord): Promise<any> {
+async function uploadAdminSettings({ serverUrl, adminSettings, binding }: UnknownRecord): Promise<any> {
+    // Only the migrated settings form supplies a session. Other admin workflows need legacy services.
+    if (binding?.origin) return savePolicy(binding, adminSettings.userSettings);
+    if (await selectedUif()) throw new Error('Unsupported Bullhorn administrator action');
     const uploadAdminSettingsResponse = await axios.post(
         `${serverUrl}/admin/settings`,
         {
@@ -53,10 +60,23 @@ async function uploadAdminSettings({ serverUrl, adminSettings }: UnknownRecord):
     await chrome.storage.local.set({ adminSettings });
 }
 
-async function refreshAdminSettings(): Promise<UnknownRecord> {
+async function refreshAdminSettings(binding?: Awaited<ReturnType<typeof captureContactSession>>): Promise<UnknownRecord> {
     const manifest = await getManifest();
     const platformInfo = await getPlatformInfo();
     const platform = manifest.platforms[platformInfo.platformName];
+    const origin = binding?.origin || uifOrigin(platformInfo.platformName, platform);
+    if (origin) {
+        if (!getRcAccessToken()?.trim()) return {};
+        const session = binding ?? await captureContactSession(origin);
+        const policy = await readPolicy(session);
+        const { crmUserInfo } = await chromeStorageLocal.get('crmUserInfo');
+        if (!await contactSessionCurrent(session)) throw new Error('Bullhorn session changed');
+        authCore.setAuth(true, crmUserInfo?.name, true);
+        getWidgetFrame().contentWindow.postMessage({
+            type: 'rc-adapter-register-customized-page', page: adminPage.getAdminPageRender({ platform, platformName: platformInfo.platformName }),
+        }, '*');
+        return { adminSettings: policy };
+    }
     const { rcUnifiedCrmExtJwt } = await chromeStorageLocal.get('rcUnifiedCrmExtJwt');
     const rcAccessToken = getRcAccessToken();
     let adminSettings;
@@ -571,6 +591,8 @@ const ACCOUNT_DATA_CACHE_TTL_MS = 5 * 60 * 1000;
 const accountDataCache = new Map();
 
 async function getAccountData({ serverUrl, keys, forceRefresh = false }: UnknownRecord): Promise<any> {
+    const origin = await selectedUif();
+    if (origin) return readOptions(await captureContactSession(origin), keys, forceRefresh);
     const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt');
     const result: Record<string, any> = {};
     const keysToFetch = [];

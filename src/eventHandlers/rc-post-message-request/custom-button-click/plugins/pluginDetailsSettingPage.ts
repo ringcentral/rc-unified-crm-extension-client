@@ -2,6 +2,8 @@ import { trackPluginEvent } from '../../../../lib/analytics';
 import { getPluginSetting } from '../../../../core/user';
 import { uploadAdminSettings } from '../../../../core/admin';
 
+import { selectedUif } from '../../../../service/bullhornAuth';
+
 type UnknownRecord = Record<string, any>;
 
 type EventOptions = {
@@ -17,6 +19,7 @@ function getWidgetFrameWindow(): Window {
 }
 
 export async function onEvent({ data, manifest, platformInfo, platformName, platform }: EventOptions): Promise<void> {
+  if (await selectedUif()) return;
   void platformInfo;
   void platformName;
   void platform;

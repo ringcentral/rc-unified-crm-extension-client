@@ -9,7 +9,8 @@ import reportPage from '../components/reportPage/reportPage';
 import calldownPage from '../components/calldownPage';
 import appointmentsPage from '../components/appointmentsPage/appointmentsPage';
 import { triggerPendingRecordingCheck } from '../lib/logUtil';
-import { restoreUif, uifOrigin } from '../service/bullhornAuth';
+import { syncBullhorn } from '../service/bullhornSync';
+import { resetUif, restoreUif, uifOrigin } from '../service/bullhornAuth';
 import { bullhornHeartbeat, scheduleUifHeartbeat } from '../misc/bullhorn';
 import { reset, identify, group, trackRcLogin, trackRcLogout } from '../lib/analytics';
 import releaseNotesPage from '../components/releaseNotesPage';
@@ -139,8 +140,12 @@ export async function onEvent({ data }: EventOptions): Promise<void> {
       const { crmUserInfo } = await chrome.storage.local.get('crmUserInfo') as UnknownRecord;
       authCore.setAuth(!!connected, connected ? crmUserInfo?.name : undefined);
       scheduleUifHeartbeat(connected ? platform : undefined);
+      await syncBullhorn(uif, !!connected);
+      if (!isCurrent()) return;
     } else {
       scheduleUifHeartbeat();
+      // Ignore the widget's initial logged-out signal while the SDK restores its owner.
+      if (revision > 1 || !getRcAccessToken()) await resetUif();
     }
   }
   let crmAuthed = !uif && !!rcUnifiedCrmExtJwt;
@@ -268,7 +273,7 @@ export async function onEvent({ data }: EventOptions): Promise<void> {
       trackRcLogin({ crmAnalyticsIdentityStatus });
       rcLoginStatus = true;
       await chrome.storage.local.set({ ['rcLoginStatus']: rcLoginStatus });
-      if (manifest?.serverUrl) {
+      if (!uif && manifest?.serverUrl) {
         const userSettingsByAdmin = await userCore.preloadUserSettingsFromAdmin({ serverUrl: manifest.serverUrl });
         void userSettingsByAdmin;
       }
