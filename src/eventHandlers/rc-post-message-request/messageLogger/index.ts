@@ -1,4 +1,5 @@
-import { captureContactSession, contactSessionCurrent, uifOrigin } from '../../../service/bullhornAuth';
+import { messageKey } from '../../../service/bullhornMessages';
+import { captureContactSession, contactSessionCurrent, selectedUif, uifOrigin } from '../../../service/bullhornAuth';
 import { createdContact, placeholderFields } from '../contactCreation';
 import { logContactId, sameContact } from '../../../lib/contactIdentity';
 import userCore from '../../../core/user';
@@ -86,28 +87,44 @@ async function createAutoLogPlaceholderContact({
   return createdContact(newContactResp);
 }
 
+// Reject submissions from a page opened before a reconnect or backend switch.
+const renders = new Map<string, { scope: string; id: string }>();
+
+function sectionKeys(form: UnknownRecord) {
+  return Object.keys(form ?? {}).filter(key => /^section_\d+$/.test(key));
+}
+
+function validForm(bucket: string, scope: string, form: UnknownRecord) {
+  const render = renders.get(bucket);
+  const rows = form?.contact ? [form] : sectionKeys(form).map(key => form[key]);
+  if (scope === 'legacy') return rows.every(row => row?.messageRenderId === undefined);
+  return render?.scope === scope && rows.length > 0 && rows.every(row => row?.messageRenderId === render.id);
+}
+
 async function onEvent({ data, manifest, platformInfo, platformName, platform }: EventOptions) {
   void platformInfo;
-  const bindSession = data.body.triggerType === 'auto'
-    || (data.body.triggerType === 'logForm' && !data.body.formData.contact);
-  const origin = bindSession && uifOrigin(platformName, manifest.platforms?.[platformName] ?? platform);
+  const origin = uifOrigin(platformName, manifest.platforms?.[platformName] ?? platform);
   const contactSession = origin ? await captureContactSession(origin) : undefined;
-  async function groupChanged() {
-    if (await contactSessionCurrent(contactSession)) return false;
-    showNotification({ level: 'warning', message: 'Bullhorn session changed. Reconnect and review the remaining group messages.', ttl: 5000 });
-    return true;
+  const bucket = data.body.conversation.conversationLogId ?? data.body.conversation.conversationId;
+  const scope = contactSession ? messageKey(contactSession, 'form') : 'legacy';
+  const context = process.env.BULLHORN_UIF_ORIGIN ? { messageSession: contactSession ?? null } : {};
+  const current = async () => contactSession ? contactSessionCurrent(contactSession) : !await selectedUif();
+  const acknowledge = () => responseMessage(data.requestId, { data: 'ok' });
+  if (!await current() || (data.body.triggerType === 'logForm' && !validForm(bucket, scope, data.body.formData))) {
+    return acknowledge();
   }
+  const selection = data.body.selectedMessageIds ?? data.body.formData?.selectedMessageIds;
+  const submission = contactSession && selection != null ? { ...context, selectedMessageIds: selection } : context;
+  const correspondents = data.body.conversation.correspondents ?? [];
   const { userSettings } = await chrome.storage.local.get('userSettings') as { userSettings: UnknownRecord };
-  console.log('message log request for', data.body.conversation.conversationLogId, data.body.triggerType);
+  if (!await current()) return acknowledge();
   // Case: when auto log and auto pop turned ON, we need to know which event is for the conversation that user is looking at
-  const { autoPopupMainConverastionId } = await chrome.storage.local.get({ autoPopupMainConverastionId: null }) as { autoPopupMainConverastionId?: string | null };
-  if (!autoPopupMainConverastionId) {
+  if (!contactSession && !(await chrome.storage.local.get('autoPopupMainConverastionId')).autoPopupMainConverastionId) {
     await chrome.storage.local.set({ autoPopupMainConverastionId: data.body.conversation.conversationId });
   }
-  if (data?.body?.conversation?.correspondents[0]?.extensionNumber) {
+  if (correspondents[0]?.extensionNumber) {
     showNotification({ level: 'warning', message: 'Extension numbers cannot be logged', ttl: 3000 });
-    responseMessage(data.requestId, { data: 'ok' });
-    return;
+    return acknowledge();
   }
   const isAutoLogSMS = userSettings?.autoLogSMS?.value ?? false;
   const isAutoLogVoicemail = userSettings?.autoLogVoicemail?.value ?? false;
@@ -115,18 +132,18 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
   const isAutoLogOutboundFax = userSettings?.autoLogOutboundFax?.value ?? false;
 
   const messageAutoPopup = userCore.getSMSPopSetting(userSettings).value;
-  const messageLogPrefId = `rc-crm-conversation-pref-${data.body.conversation.conversationLogId}`;
+  const messageLogPrefId = messageKey(contactSession ?? null, 'rc-crm-conversation-pref-' + data.body.conversation.conversationLogId);
   const existingConversationLogPref = await chrome.storage.local.get(messageLogPrefId) as UnknownRecord;
+  if (!await current()) return acknowledge();
   let getContactMatchResult: any = null;
   // Case: auto log
   if (data.body.triggerType === 'auto' && !messageAutoPopup) {
     // Case: group SMS
-    if (data.body.conversation.correspondents.length > 1) {
+    if (correspondents.length > 1) {
       // Group auto-log is only supported for SMS conversations
       if (data.body.conversation.type !== 'SMS') {
         showNotification({ level: 'warning', message: 'Group messages of this type are not supported for auto log. Please log manually.', ttl: 3000 });
-        responseMessage(data.requestId, { data: 'ok' });
-        return;
+        return acknowledge();
       }
       if (isAutoLogSMS) {
         // Resolve every correspondent independently. Ambiguous (multiple matches) or unmatched
@@ -138,8 +155,8 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
         let groupRequireManualDisposition = false;
         let skippedMemberCount = 0;
         let missingCreatedDateCount = 0;
-        for (const correspondent of data.body.conversation.correspondents) {
-          if (contactSession && await groupChanged()) break;
+        for (const correspondent of correspondents) {
+          if (!await current()) return acknowledge();
           const match = await contactCore.getContact({
             contactSession,
             serverUrl: manifest.serverUrl,
@@ -199,11 +216,12 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
             }
             defaultingContact = resolution.contact;
           }
-          if (contactSession && await groupChanged()) break;
           if (conflictInfo.requireManualDisposition) {
             groupRequireManualDisposition = true;
           }
+          if (!await current()) return acknowledge();
           await logCore.addLog({
+            ...submission,
             serverUrl: manifest.serverUrl,
             logType: 'Message',
             logInfo: data.body.conversation,
@@ -216,6 +234,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
             contactPhoneNumber: correspondent.phoneNumber
           });
         }
+        if (!await current()) return acknowledge();
         if (missingCreatedDateCount > 0) {
           showNotification({ level: 'warning', message: earliestCreatedMissingFieldMessage('Group message'), ttl: 5000 });
         }
@@ -226,13 +245,14 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
           showNotification({ level: 'warning', message: 'Manual disposition might be needed. Please edit logged message to disposition.', ttl: 5000 });
         }
       }
-      responseMessage(data.requestId, { data: 'ok' });
-      return;
+      return acknowledge();
     }
     // Sub-case: has existing pref setup, log directly
     if (existingConversationLogPref[messageLogPrefId]) {
       // auto log - has existing pref
+      if (!await current()) return acknowledge();
       await logCore.addLog({
+        ...submission,
         serverUrl: manifest.serverUrl,
         logType: 'Message',
         logInfo: data.body.conversation,
@@ -243,11 +263,10 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
         contactType: existingConversationLogPref[messageLogPrefId].contact.type,
         contactName: existingConversationLogPref[messageLogPrefId].contact.name,
       });
-      responseMessage(data.requestId, { data: 'ok' });
-      return;
+      return acknowledge();
     }
     else {
-      const correspondent = data.body.conversation.correspondents[0];
+      const correspondent = correspondents[0] ?? {};
       const shouldAutoLog = isConversationAutoLogEnabled({
         conversation: data.body.conversation,
         isAutoLogSMS,
@@ -262,8 +281,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
         platformName
       });
       if (match.matched === false) {
-        responseMessage(data.requestId, { data: 'ok' });
-        return;
+        return acknowledge();
       }
       getContactMatchResult = match.contactInfo;
       const matchedContacts = Array.isArray(getContactMatchResult) ? getContactMatchResult : [];
@@ -294,8 +312,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
             contactInfo: matchedContacts,
           });
           if (!defaultingContact) {
-            responseMessage(data.requestId, { data: 'ok' });
-            return;
+            return acknowledge();
           }
           hasConflict = false;
         }
@@ -331,7 +348,9 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
           }
         }
         else {
+          if (!await current()) return acknowledge();
           await logCore.addLog({
+            ...submission,
             serverUrl: manifest.serverUrl,
             logType: 'Message',
             logInfo: data.body.conversation,
@@ -343,6 +362,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
             contactName: defaultingContact?.name,
           });
         }
+        if (!await current()) return acknowledge();
         if (requireManualDisposition) {
           showNotification({ level: 'warning', message: 'Manual disposition might be needed. Please edit logged message to disposition.', ttl: 5000 });
         }
@@ -365,23 +385,26 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
       let newContactInfo: UnknownRecord = {};
       if (data.body.formData.contact === 'createNewContact' && data.body.redirect) {
         const newContactResp = await contactCore.createContact({
+          contactSession,
           platformName,
           serverUrl: manifest.serverUrl,
-          phoneNumber: data.body.conversation.correspondents[0].phoneNumber,
+          phoneNumber: correspondents[0]?.phoneNumber,
           newContactName: data.body.formData.newContactName,
           newContactType: data.body.formData.newContactType,
           additionalSubmission
         }) as UnknownRecord;
         newContactInfo = createdContact(newContactResp);
         if (!newContactInfo) {
-          responseMessage(data.requestId, { data: 'ok' });
-          return;
+          return acknowledge();
         }
+        if (!await current()) return acknowledge();
         if (userCore.getopenContactPageAfterCreationSetting(userSettings).value) {
-          await contactCore.openContactPage({ manifest, platformName, phoneNumber: data.body.conversation.correspondents[0].phoneNumber, contactId: newContactInfo.id, contactType: data.body.formData.newContactType });
+          await contactCore.openContactPage({ manifest, platformName, phoneNumber: correspondents[0]?.phoneNumber, contactId: newContactInfo.id, contactType: data.body.formData.newContactType });
         }
       }
+      if (!await current()) return acknowledge();
       await logCore.addLog({
+        ...submission,
         serverUrl: manifest.serverUrl,
         logType: 'Message',
         logInfo: data.body.conversation,
@@ -389,20 +412,20 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
         note: '',
         additionalSubmission,
         contactId: newContactInfo?.id ?? logContactId(data.body.formData.contact, platformName),
-        contactType: data.body.formData.newContactType === '' ? data.body.formData.contactType : data.body.formData.newContactType,
-        contactName: data.body.formData.newContactName === '' ? data.body.formData.contactName : data.body.formData.newContactName,
+        contactType: data.body.formData.newContactType || data.body.formData.contactType,
+        contactName: data.body.formData.newContactName || data.body.formData.contactName,
       });
     }
     // Case: group form
     else {
-      for (const form in data.body.formData) {
-        if (contactSession && await groupChanged()) break;
+      for (const form of sectionKeys(data.body.formData)) {
+        if (!await current()) return acknowledge();
         const formData = data.body.formData[form];
-        let additionalSubmission = {};
+        const additionalSubmission = contactSession ? { ...formData.additionalSubmission } : {};
         const additionalFields = manifest.platforms[platformName].page?.messageLog?.additionalFields ?? [];
         const newContactAdditionalFields = manifest.platforms[platformName].page?.newContact?.additionalFields ?? [];
         for (const f of additionalFields.concat(newContactAdditionalFields)) {
-          if (formData[f.const] != "none") {
+          if (formData[f.const] != "none" && (!contactSession || formData[f.const] !== undefined)) {
             additionalSubmission[f.const] = formData[f.const];
           }
         }
@@ -419,12 +442,14 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
           }) as UnknownRecord;
           newContactInfo = createdContact(newContactResp);
           if (!newContactInfo) continue;
+          if (!await current()) return acknowledge();
           if (userCore.getopenContactPageAfterCreationSetting(userSettings).value) {
             await contactCore.openContactPage({ manifest, platformName, phoneNumber: formData.contactPhoneNumber, contactId: newContactInfo.id, contactType: formData.newContactType });
           }
         }
-        if (contactSession && await groupChanged()) break;
+        if (!await current()) return acknowledge();
         await logCore.addLog({
+          ...submission,
           serverUrl: manifest.serverUrl,
           logType: 'Message',
           logInfo: data.body.conversation,
@@ -432,8 +457,8 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
           note: '',
           additionalSubmission,
           contactId: newContactInfo?.id ?? logContactId(formData.contact, platformName),
-          contactType: formData.newContactType === '' ? formData.contactType : formData.newContactType,
-          contactName: formData.newContactName === '' ? formData.contactName : formData.newContactName,
+          contactType: formData.newContactType || formData.contactType,
+          contactName: formData.newContactName || formData.contactName,
           contactPhoneNumber: formData.contactPhoneNumber
         });
       }
@@ -443,13 +468,15 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
   else {
     if (data.body.redirect || messageAutoPopup) {
       getContactMatchResult = {};
-      for (const correspondent of data.body.conversation.correspondents) {
+      for (const correspondent of correspondents) {
+        if (!await current()) return acknowledge();
         const singleContactMatchResult = await contactCore.getContact({
+          contactSession,
           serverUrl: manifest.serverUrl,
           phoneNumber: correspondent.phoneNumber,
           platformName
         });
-        const cachedSearchContactKey = `rc-crm-search-contact-${correspondent.phoneNumber}`;
+        const cachedSearchContactKey = messageKey(contactSession ?? null, 'rc-crm-search-contact-' + correspondent.phoneNumber);
         const storageObj = await chrome.storage.local.get(cachedSearchContactKey) as UnknownRecord;
         const cachedContacts = (storageObj[cachedSearchContactKey] || []) as UnknownRecord[];
 
@@ -464,22 +491,26 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
         }
       }
       // add your codes here to log call to your service
+      if (!await current()) return acknowledge();
+      const messageRenderId = contactSession ? crypto.randomUUID() : undefined;
       await cacheLogPageData({
+        ...(messageRenderId && { messageRenderId }),
+        ...(contactSession && { messageCacheKey: messageKey(contactSession, 'cacheLogPageData') }),
         id: data.body.conversation.conversationId,
         manifest,
         logType: 'Message',
         triggerType: data.body.triggerType,
         platformName,
         direction: '',
-        contactInfo: platformName === 'bullhorn' && data.body.conversation.correspondents.length === 1
-          ? getContactMatchResult[data.body.conversation.correspondents[0].phoneNumber] ?? []
+        contactInfo: platformName === 'bullhorn' && correspondents.length === 1
+          ? getContactMatchResult[correspondents[0]?.phoneNumber] ?? []
           : getContactMatchResult.contactInfo ?? [],
         getContactMatchResult
       });
       const { implementedInterfaces } = await chrome.storage.local.get({ implementedInterfaces: null }) as { implementedInterfaces?: UnknownRecord | null };
       const useContactSearch = implementedInterfaces?.findContactWithName;
       let messagePage = null;
-      if (data.body.conversation.correspondents.length > 1) {
+      if (correspondents.length > 1) {
         messagePage = groupLogPage.getGroupLogPageRender({
           id: data.body.conversation.conversationId,
           manifest,
@@ -489,7 +520,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
         });
       }
       else {
-        const contactInfo = getContactMatchResult[data.body.conversation.correspondents[0].phoneNumber];
+        const contactInfo = getContactMatchResult[correspondents[0]?.phoneNumber];
         messagePage = logPage.getLogPageRender({
           id: data.body.conversation.conversationId,
           manifest,
@@ -498,38 +529,29 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
           platformName,
           direction: '',
           contactInfo: contactInfo ?? [],
-          contactPhoneNumber: data.body?.conversation?.correspondents[0]?.phoneNumber,
+          contactPhoneNumber: correspondents[0]?.phoneNumber,
           useContactSearch
         });
       }
-      switch (data.body.conversation.type) {
-        case 'SMS':
-        case 'Thread':
-          messagePage = await logPageFormDataDefaulting({
-            platform,
-            targetPage: messagePage,
-            caseType: 'message',
-            logType: 'messageLog'
-          });
-          break;
-        case 'Fax':
-          messagePage = await logPageFormDataDefaulting({
-            platform,
-            targetPage: messagePage,
-            caseType: 'fax',
-            logType: 'messageLog'
-          });
-          break;
-        case 'VoiceMail':
-          messagePage = await logPageFormDataDefaulting({
-            platform,
-            targetPage: messagePage,
-            caseType: 'voicemail',
-            logType: 'messageLog'
-          });
-          break;
+      const sections = correspondents.length > 1 ? sectionKeys(messagePage.formData) : undefined;
+      const caseTypes = new Map([
+        ['SMS', 'message'], ['Thread', 'message'], ['Fax', 'fax'], ['VoiceMail', 'voicemail'],
+      ]);
+      const caseType = caseTypes.get(data.body.conversation.type);
+      if (caseType) {
+        messagePage = await logPageFormDataDefaulting({
+          platform, targetPage: messagePage, caseType, logType: 'messageLog', sections,
+        });
       }
 
+      if (!await current()) return acknowledge();
+      if (messageRenderId) {
+        const rows = sections?.map(key => messagePage.formData[key]) ?? [messagePage.formData];
+        for (const row of rows) row.messageRenderId = messageRenderId;
+        renders.set(bucket, { scope, id: messageRenderId });
+      } else {
+        renders.delete(bucket);
+      }
       getWidgetFrameWindow().postMessage({
         type: 'rc-adapter-update-messages-log-page',
         page: messagePage
@@ -543,7 +565,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
     }
   }
   // response to widget
-  responseMessage(data.requestId, { data: 'ok' });
+  acknowledge();
 }
 
 export { onEvent };

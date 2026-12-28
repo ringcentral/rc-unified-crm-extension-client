@@ -1,3 +1,5 @@
+import { contactSessionCurrent, selectedUif } from '../../../../../service/bullhornAuth';
+import { currentMessagePage, messageKey, messageSession } from '../../../../../service/bullhornMessages';
 import { contactValue, sameContact } from '../../../../../lib/contactIdentity';
 import logPage from '../../../../../components/logPage';
 
@@ -28,20 +30,27 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
     // Ensure isNewContact is not set for real contacts
     const selectedContact = { ...match };
     delete selectedContact.isNewContact;
-    const { cacheLogPageData } = await chrome.storage.local.get('cacheLogPageData') as { cacheLogPageData: UnknownRecord };
-    const contactData = cacheLogPageData.contactInfo;
+    const binding = await messageSession();
+    const current = async () => binding ? contactSessionCurrent(binding) : !await selectedUif();
+    const { messageRenderId, contactPhoneNumber } = data.body.page.formData;
+    if (binding && (messageRenderId !== data.body.formData.messageRenderId || contactPhoneNumber !== data.body.formData.contactPhoneNumber)) return;
+    const cacheLogPageData = await currentMessagePage(binding, messageRenderId);
+    if (!cacheLogPageData) return;
+    const contactData = [...cacheLogPageData.contactInfo];
     if (!contactData.some((c: UnknownRecord) => sameContact(c, selectedContact, platformName))) {
       contactData.push(selectedContact);
     }
     if (contactData.length > 0) {
-      const cachedSearchContactKey = `rc-crm-search-contact-${data.body.formData?.contactPhoneNumber}`;
+      const cachedSearchContactKey = messageKey(binding, 'rc-crm-search-contact-' + data.body.formData?.contactPhoneNumber);
       const storageObj = await chrome.storage.local.get(cachedSearchContactKey) as UnknownRecord;
       const contactArr = storageObj[cachedSearchContactKey] || [];
       if (!contactArr.some((c: UnknownRecord) => sameContact(c, selectedContact, platformName))) {
         contactArr.push(selectedContact);
       }
+      if (binding && !await currentMessagePage(binding, messageRenderId)) return;
       await chrome.storage.local.set({ [cachedSearchContactKey]: contactArr });
     }
+    if (!await current() || (binding && !await currentMessagePage(binding, messageRenderId))) return;
     const logContacts = platformName === 'bullhorn' ? contactData : contactData.map(withoutNewContact);
     const initialLogPage = logPage.getLogPageRender({ ...cacheLogPageData, contactInfo: logContacts });
     const cachedLogPage = logPage.getUpdatedLogPageRender({
@@ -52,6 +61,7 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
         page: initialLogPage,
         formData: {
           ...initialLogPage.formData,
+          ...(binding && { messageRenderId, contactPhoneNumber }),
           contact: contactValue(selectedContact, platformName),
           contactType: selectedContact.type,
           contactName: selectedContact.name,

@@ -1,3 +1,5 @@
+import { selectedUif } from '../service/bullhornAuth';
+import { messageSession, writeMessage } from '../service/bullhornMessages';
 import { callContext, draftKey, createCall, readCalls, editCall, uploadDraft, current } from '../service/bullhornCalls';
 import axios from 'axios';
 import { isObjectEmpty, showNotification, getRcAccessToken, getRcCallLogIdentity } from '../lib/util';
@@ -41,7 +43,7 @@ export async function addLog(input: UnknownRecord): Promise<boolean | void> {
     const { callSession } = await callContext(input);
     if (callSession) return createCall(callSession, input);
   }
-  const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as UnknownRecord;
+  const binding = logType === 'Message' ? await messageSession(input.messageSession) : null;
   const { userSettings } = await chrome.storage.local.get({ userSettings: {} }) as UnknownRecord;
   const { rcAdditionalSubmission } = await chrome.storage.local.get({ rcAdditionalSubmission: {} }) as UnknownRecord;
   const additionalSubmission = { ...submittedFields, ...rcAdditionalSubmission };
@@ -59,6 +61,9 @@ export async function addLog(input: UnknownRecord): Promise<boolean | void> {
   if (subject) {
     logInfo['customSubject'] = subject;
   }
+  if (binding) return writeMessage(binding, input, additionalSubmission, overridingPhoneNumberFormat);
+  const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as UnknownRecord;
+  if (logType === 'Message' && await selectedUif()) return false;
   let addLogRes: any;
   const rcAccessToken = getRcAccessToken();
   if (rcUnifiedCrmExtJwt) {

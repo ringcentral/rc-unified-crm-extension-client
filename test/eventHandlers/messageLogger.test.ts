@@ -1,13 +1,15 @@
+import * as uif from '../helpers/bullhornCalls';
 import { withReplacedBullhornSession } from '../helpers/replacedBullhornSession';
 import { loadModule } from '../helpers/loadModule';
 import { getWidgetPostMessages } from '../setup/widgetFrameMock';
-import { seedStorage } from '../setup/storageHelpers';
+import { readStorage, seedStorage } from '../setup/storageHelpers';
 import { CONSTANTS } from '../../src/misc/constant';
 
 async function loadMessageLogger() {
   vi.resetModules();
 
   const util = {
+    isObjectEmpty: (value: object) => !Object.keys(value).length,
     showNotification: vi.fn(),
     responseMessage: vi.fn(),
   };
@@ -79,12 +81,12 @@ async function loadMessageLogger() {
   vi.doMock('../../src/lib/logUtil.ts', () => logUtil);
 
   const logPage = {
-    getLogPageRender: vi.fn(() => ({ id: 'messageLogPage' })),
+    getLogPageRender: vi.fn(() => ({ id: 'messageLogPage', formData: {} })),
   };
   vi.doMock('../../src/components/logPage.ts', () => ({ default: logPage }));
 
   const groupLogPage = {
-    getGroupLogPageRender: vi.fn<(args: Record<string, any>) => Record<string, any>>(() => ({ id: 'groupMessageLogPage' })),
+    getGroupLogPageRender: vi.fn<(args: Record<string, any>) => Record<string, any>>(() => ({ id: 'groupMessageLogPage', formData: { section_0: {}, section_1: {} } })),
   };
   vi.doMock('../../src/components/groupLogPage.ts', () => ({ default: groupLogPage }));
 
@@ -656,8 +658,15 @@ describe('messageLogger', () => {
       contactCore.createContact.mockImplementation(actual.createContact);
       logUtil.getLogConflictInfo.mockResolvedValue({ conflictType: CONSTANTS.UNKNOWN_CONTACT_CONFLICT_TYPE });
       const correspondents = [{ phoneNumber: '+111' }, { phoneNumber: '+222' }];
-      const formData = correspondents.map(({ phoneNumber }) => ({ contact: 'createNewContact',
-        contactPhoneNumber: phoneNumber, newContactType: 'Lead', newContactName: 'Taylor' }));
+      if (triggerType === 'logForm') {
+        await messageLogger.onEvent({ platformName: 'bullhorn', manifest: config, platform,
+          data: eventFor({ triggerType: 'manual', redirect: true, conversation: conversation({ correspondents }) }) });
+      }
+      const messageRenderId = getWidgetPostMessages()[0]?.message.page.formData.section_0.messageRenderId;
+      const formData = Object.fromEntries(correspondents.map(({ phoneNumber }, i) => [`section_${i}`, {
+        messageRenderId, contact: 'createNewContact', contactPhoneNumber: phoneNumber,
+        newContactType: 'Lead', newContactName: 'Taylor',
+      }]));
       await messageLogger.onEvent({ platformName: 'bullhorn', manifest: config, platform,
         data: eventFor({ triggerType, redirect: true, conversation: conversation({ correspondents }), formData }) });
       expect(http).toHaveBeenCalledTimes(1);
@@ -697,7 +706,7 @@ describe('messageLogger', () => {
     const first = { contact: 'createNewContact', newContactType: 'Lead', contactPhoneNumber: '+111' };
     const second = { ...first, newContactType: 'Candidate', contactPhoneNumber: '+222' };
     await messageLogger.onEvent({ ...context, data: eventFor({ triggerType: 'logForm', redirect: true,
-      formData: group ? { first, second } : first }) });
+      formData: group ? { section_0: first, section_1: second } : first }) });
     expect(contactCore.openContactPage).toHaveBeenCalledTimes(group ? 1 : 0);
     expect(logCore.addLog).toHaveBeenCalledTimes(group ? 1 : 0);
     if (group) expect(contactCore.openContactPage).toHaveBeenCalledWith(expect.objectContaining({ contactType: 'Candidate' }));
@@ -1564,5 +1573,174 @@ describe('messageLogger', () => {
     expect(groupLogPage.getGroupLogPageRender).not.toHaveBeenCalled();
     expect(getWidgetPostMessages()).toEqual([]);
     expect(util.responseMessage).toHaveBeenCalledWith('request-1', { data: 'ok' });
+  });
+});
+
+describe('UIF message widget', () => {
+  const http = uif.setupCalls();
+  const options = { platformName: 'bullhorn', platform: uif.platform, manifest: uif.manifest };
+  const binding = { origin: uif.origin, owner: '123', id: 'A' };
+  const key = (part: string) => JSON.stringify(['bullhornMessage', uif.origin, '123', 'A', 'rc-crm-conversation-' + part + '-conversation-log-1']);
+
+  it('uses only the current session preference and forwards a manual selection', async () => {
+    seedStorage({ [key('pref')]: { contact: { id: 25, type: 'Lead' }, additionalSubmission: { noteActions: 'SMS' } },
+      'rc-crm-conversation-pref-conversation-log-1': { contact: { id: 9 } } });
+    const { messageLogger, logCore, contactCore, util } = await loadMessageLogger();
+    await messageLogger.onEvent({ ...options, data: eventFor() });
+    expect(contactCore.getContact).not.toHaveBeenCalled();
+    expect(logCore.addLog).toHaveBeenCalledWith(expect.objectContaining({ contactId: 25, messageSession: binding,
+      additionalSubmission: { noteActions: 'SMS' } }));
+    await messageLogger.onEvent({ ...options, data: eventFor({ triggerType: 'manual', redirect: true }) });
+    const { messageRenderId } = getWidgetPostMessages()[0].message.page.formData;
+    await messageLogger.onEvent({ ...options, data: eventFor({ triggerType: 'logForm', selectedMessageIds: [1],
+      formData: { messageRenderId, contact: '["Lead",7]', newContactType: '', contactType: 'Lead' } }) });
+    expect(logCore.addLog).toHaveBeenLastCalledWith(expect.objectContaining({ messageSession: binding, contactId: 7, selectedMessageIds: [1] }));
+    expect(util.responseMessage).toHaveBeenCalledWith('request-1', { data: 'ok' });
+  });
+
+  it('stops group auto logging after a session change during the first write', async () => {
+    seedStorage({ userSettings: { autoLogSMS: { value: true } } });
+    const { messageLogger, logCore } = await loadMessageLogger();
+    logCore.addLog.mockImplementationOnce(async () => seedStorage({ bullhornUifSession: { ...uif.session, id: 'B' } }));
+    await messageLogger.onEvent({ ...options, data: eventFor({ conversation: conversation({
+      correspondents: [{ phoneNumber: '111' }, { phoneNumber: '222' }] }) }) });
+    expect(logCore.addLog).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageSession: binding, contactPhoneNumber: '111' }));
+  });
+
+  it('acknowledges a stale form without submitting to a replacement session', async () => {
+    const { messageLogger, util, logCore } = await loadMessageLogger();
+    await messageLogger.onEvent({ ...options, data: eventFor({ triggerType: 'manual', redirect: true }) });
+    seedStorage({ bullhornUifSession: { ...uif.session, id: 'B' } });
+    await messageLogger.onEvent({ ...options, data: eventFor({ triggerType: 'logForm', formData: { contact: '7' } }) });
+    expect(logCore.addLog).not.toHaveBeenCalled();
+    expect(util.responseMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('maps a configured SMS default through each group section and ignores root metadata', async () => {
+    const { messageLogger, logCore, contactCore, util, groupLogPage, logUtil, userCore } = await loadMessageLogger();
+    const renderer = await vi.importActual<typeof import('../../src/components/groupLogPage')>('../../src/components/groupLogPage');
+    const helper = await vi.importActual<typeof import('../../src/lib/logUtil')>('../../src/lib/logUtil');
+    groupLogPage.getGroupLogPageRender.mockImplementation(renderer.default.getGroupLogPageRender);
+    logUtil.logPageFormDataDefaulting.mockImplementation(helper.logPageFormDataDefaulting);
+    userCore.getCustomSetting = (settings, id) => settings[id];
+    seedStorage({ userSettings: { smsAction: { value: 'SMS' } } });
+    const platform = {
+      ...uif.platform, name: 'bullhorn', displayName: 'Bullhorn',
+      settings: [{ id: 'actions', items: [{ id: 'smsAction' }] }],
+      page: { messageLog: { additionalFields: [{ const: 'noteActions', type: 'selection',
+        defaultSettingId: 'actions', defaultSettingValues: { message: { settingId: 'smsAction' } } }] } },
+    };
+    const config = { ...options, platform, manifest: { ...uif.manifest, platforms: { bullhorn: platform } } };
+    const thread = conversation({ correspondents: [{ phoneNumber: '111' }, { phoneNumber: '222' }] });
+    for (const id of [1, 2]) {
+      contactCore.getContact.mockResolvedValueOnce({ contactInfo: [{ id, type: 'Lead', name: 'Alex',
+        additionalInfo: { noteActions: [{ const: 'Call', title: 'Call' }, { const: 'sms-' + id, title: 'SMS' }] } }] });
+    }
+    await messageLogger.onEvent({ ...config, data: eventFor({ triggerType: 'manual', redirect: true, conversation: thread }) });
+    expect(util.responseMessage).toHaveBeenCalledWith('request-1', { data: 'ok' });
+    const { formData } = getWidgetPostMessages()[0].message.page;
+    expect(formData).not.toHaveProperty('noteActions');
+    expect(formData.section_0.messageRenderId).toEqual(expect.any(String));
+    expect(formData.section_1.messageRenderId).toBe(formData.section_0.messageRenderId);
+    expect(formData.section_0.noteActions).toBe('sms-1');
+    expect(formData.section_1.noteActions).toBe('sms-2');
+    await messageLogger.onEvent({ ...config, data: eventFor({ triggerType: 'logForm', conversation: thread,
+      formData: { ...formData, noteActions: 'SMS', section_meta: {}, selectedMessageIds: [7] } }) });
+    expect(util.responseMessage).toHaveBeenCalledTimes(2);
+    expect(logCore.addLog).toHaveBeenCalledTimes(2);
+    for (const id of [1, 2]) {
+      expect(logCore.addLog).toHaveBeenCalledWith(expect.objectContaining({
+        contactId: id, additionalSubmission: { noteActions: 'sms-' + id }, selectedMessageIds: [7],
+      }));
+    }
+  });
+
+  it.each([false, true])('rejects delayed forms after reopening the same bucket, group=%s', async group => {
+    const { messageLogger, logCore, util } = await loadMessageLogger();
+    const thread = conversation(group ? { correspondents: [{ phoneNumber: '111' }, { phoneNumber: '222' }] } : {});
+    const render = async () => {
+      await messageLogger.onEvent({ ...options, data: eventFor({ triggerType: 'manual', redirect: true, conversation: thread }) });
+      const form = getWidgetPostMessages().at(-2).message.page.formData;
+      for (const row of group ? Object.values<any>(form) : [form]) row.contact = '7';
+      return form;
+    };
+    const submit = formData => messageLogger.onEvent({ ...options, data: eventFor({ triggerType: 'logForm', conversation: thread, formData }) });
+    const stale = await render();
+    seedStorage({ bullhornUifSession: { ...uif.session, id: 'B' } });
+    const fresh = await render();
+    await submit(stale);
+    if (group) await submit({ ...fresh, section_1: stale.section_1 });
+    expect(logCore.addLog).not.toHaveBeenCalled();
+    expect(util.responseMessage).toHaveBeenCalledTimes(group ? 4 : 3);
+    await submit(fresh);
+    expect(logCore.addLog).toHaveBeenCalledTimes(group ? 2 : 1);
+  });
+
+  it.each([false, true])('ignores delayed search results after page replacement, reconnect=%s', async reconnect => {
+    const { messageLogger, logUtil, logPage } = await loadMessageLogger();
+    const handler = await import('../../src/eventHandlers/rc-post-message-request/customizedPage/inputChanged/pages/contactSearchResultMessageLog');
+    const input = await import('../../src/eventHandlers/rc-post-message-request/messageLogger/inputChanged');
+    const search = await import('../../src/eventHandlers/rc-post-message-request/custom-button-click/contactSearch/contactSearchAdapterButtonMessageLog');
+    const get = vi.spyOn((await import('axios')).default, 'get');
+    Object.assign(logPage, { getUpdatedLogPageRender: ({ updateData }) => updateData });
+    const render = async (id: string) => {
+      await messageLogger.onEvent({ ...options, data: eventFor({ triggerType: 'manual', redirect: true }) });
+      const { messageCacheKey, ...page } = logUtil.cacheLogPageData.mock.lastCall[0];
+      seedStorage({ [messageCacheKey]: page });
+      const formData = { ...getWidgetPostMessages().at(-2).message.page.formData, contactPhoneNumber: '111', contact: 'searchContact' };
+      await input.onEvent({ ...options, data: { body: { keys: ['contact'], formData } } });
+      const button = getWidgetPostMessages().at(-2).message.page;
+      get.mockResolvedValueOnce({ data: { successful: true, contact: [{ id, type: 'Lead' }] } });
+      await search.onEvent({ ...options, data: { body: { button } } });
+      const result = getWidgetPostMessages().at(-2).message.page;
+      expect(result.id).toBe('contactSearchResultMessageLog');
+      expect(result.formData.messageRenderId).toBe(page.messageRenderId);
+      return result.formData;
+    };
+    const select = form => handler.onEvent({ ...options, data: { body: { keys: ['contactList'], page: { formData: form },
+      formData: { ...form, contactList: JSON.stringify(['Lead', form.contactInfo[0].id]) } } } });
+    const stale = await render('old');
+    if (reconnect) seedStorage({ bullhornUifSession: { ...uif.session, id: 'B' } });
+    const fresh = await render('new');
+    const searchKey = JSON.stringify(['bullhornMessage', uif.origin, '123', reconnect ? 'B' : 'A', 'rc-crm-search-contact-111']);
+    get.mockRestore();
+    const count = getWidgetPostMessages().length;
+    await select(stale);
+    expect(readStorage()[searchKey]).toBeUndefined();
+    expect(getWidgetPostMessages()).toHaveLength(count);
+    await select(fresh);
+    expect(readStorage()[searchKey]).toEqual(fresh.contactInfo);
+    expect(getWidgetPostMessages().at(-3).message.page.formData.messageRenderId).toBe(fresh.messageRenderId);
+  });
+
+  it('keeps daily match local and isolated through reconnect', async () => {
+    const { util } = await loadMessageLogger();
+    const handler = await loadModule('../../src/eventHandlers/rc-post-message-request/messageLogger/match/index.ts');
+    seedStorage({ [key('log')]: { logged: true }, 'rc-crm-conversation-log-other': { logged: true } });
+    const data = { requestId: 'match', body: { conversationLogIds: ['conversation-log-1', 'other'] } };
+    await handler.onEvent({ ...options, data });
+    expect(util.responseMessage).toHaveBeenCalledWith('match', { data: { 'conversation-log-1': [{ id: 'dummyId' }] } });
+    seedStorage({ bullhornUifSession: { ...uif.session, id: 'B' } });
+    await handler.onEvent({ ...options, data });
+    expect(util.responseMessage).toHaveBeenLastCalledWith('match', { data: {} });
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('preserves repeated hits and misses over two batches with the exact group key', async () => {
+    const { util } = await loadMessageLogger();
+    const handler = await loadModule('../../src/eventHandlers/rc-post-message-request/messageLogger/match/index.ts');
+    const messageIds = [...Array.from({ length: 100 }, (_, i) => i + 1), 1];
+    const row = (messageId: string) => messageId === '1' ? { messageId, matched: true, logId: '77' } : { messageId, matched: false };
+    http.mockImplementation(async (url, init) => {
+      expect(url).toBe(uif.origin + '/messageLog/match');
+      const body = JSON.parse(String(init.body));
+      expect(body.conversationId).toBe('thread-7');
+      return Response.json({ successful: true, logs: body.messageIds.map(row), messageLogs: { 1: '77' } });
+    });
+    await handler.onEvent({ ...options, data: { requestId: 'match', body: { conversationId: 'thread-7', messageIds } } });
+    expect(http.mock.calls.map(([, init]) => JSON.parse(String(init.body)).messageIds.length)).toEqual([100, 1]);
+    expect(util.responseMessage).toHaveBeenCalledWith('match', { data: {
+      successful: true, logs: messageIds.map(String).map(row), messageLogs: { 1: '77' },
+    } });
   });
 });

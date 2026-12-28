@@ -25,7 +25,11 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
     page: updatedPage,
   }, '*');
   if (data.body.keys?.includes('contact') && data.body.formData.contact === 'searchContact') {
-    const contactSearchRender = contactSearch.getCustomContactSearch({ contactSearchAdapterButton: 'contactSearchAdapterButtonMessageLog', contactPhoneNumber: data.body.formData?.contactPhoneNumber });
+    const { messageRenderId, contactPhoneNumber } = data.body.formData;
+    const contactSearchRender = contactSearch.getCustomContactSearch({
+      contactSearchAdapterButton: 'contactSearchAdapterButtonMessageLog', contactPhoneNumber,
+      ...(messageRenderId && { formData: { messageRenderId } }),
+    });
     getWidgetFrameWindow().postMessage({
       type: 'rc-adapter-register-customized-page',
       page: contactSearchRender,

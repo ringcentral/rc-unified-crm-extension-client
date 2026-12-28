@@ -39,40 +39,36 @@ function getAdditionalFieldDefaultValuesFromSetting({
     return result;
 }
 
-async function logPageFormDataDefaulting({ platform, targetPage, caseType, logType }: UnknownRecord): Promise<UnknownRecord> {
+async function logPageFormDataDefaulting({ platform, targetPage, caseType, logType, sections }: UnknownRecord): Promise<UnknownRecord> {
     const { userSettings } = await chrome.storage.local.get({ userSettings: {} }) as UnknownRecord;
-    const platformName = platform.name;
     const defaultValues = getAdditionalFieldDefaultValuesFromSetting({
         platform,
         userSettings,
         caseType,
         logType
     });
-    let updatedTargetPage = targetPage;
-    for (const defaultValue of defaultValues) {
-        let fieldType = targetPage.schema.properties[defaultValue.field]?.oneOf ? 'options' : 'boolean';
-        switch (fieldType) {
-            case 'options':
-                const mappedOption = findMatchingFieldOption(
-                    targetPage.schema.properties[defaultValue.field]?.oneOf,
-                    defaultValue.value
-                );
-                if (mappedOption) {
-                    updatedTargetPage.formData[defaultValue.field] = mappedOption;
-                }
-                else if (allowBullhornCustomNoteAction({ platformName, userSettings }) && !!platform?.page['callLog']?.additionalFields.find(f => f.const == defaultValue.field)?.allowCustomValue && !!targetPage.schema.properties[defaultValue.field]?.oneOf) {
-                    targetPage.schema.properties[defaultValue.field].oneOf.push({ const: defaultValue.value, title: defaultValue.value });
-                    updatedTargetPage.formData[defaultValue.field] = defaultValue.value;
-                }
-                break;
-            case 'boolean':
-                if (defaultValue?.value) {
-                    updatedTargetPage.formData[defaultValue.field] = defaultValue.value;
-                }
-                break;
+    const targets = sections?.map((key: string) => ({
+        schema: targetPage.schema.properties[key],
+        formData: targetPage.formData[key],
+    })) ?? [targetPage];
+    for (const { schema, formData } of targets) {
+        for (const { field, value } of defaultValues) {
+            const options = schema.properties[field]?.oneOf;
+            if (!options) {
+                if (value) formData[field] = value;
+                continue;
+            }
+            const mappedOption = findMatchingFieldOption(options, value);
+            if (mappedOption) {
+                formData[field] = mappedOption;
+            } else if (allowBullhornCustomNoteAction({ platformName: platform.name, userSettings })
+                && platform.page?.callLog?.additionalFields?.find(f => f.const == field)?.allowCustomValue) {
+                options.push({ const: value, title: value });
+                formData[field] = value;
+            }
         }
     }
-    return updatedTargetPage;
+    return targetPage;
 }
 
 // Hack: bullhorn specific logic to check if allow custom note action value
@@ -459,7 +455,7 @@ async function removePendingRecordingSessionId({ sessionId, callSession }: Unkno
     await chrome.storage.local.set({ [key]: pendingRecordings });
 }
 
-async function cacheLogPageData({ callSession, id, manifest, logType, triggerType, platformName, direction, contactInfo, logInfo, loggedContactId }: UnknownRecord): Promise<void> {
+async function cacheLogPageData({ messageRenderId, messageCacheKey, callSession, id, manifest, logType, triggerType, platformName, direction, contactInfo, logInfo, loggedContactId }: UnknownRecord): Promise<void> {
     if(!manifest)
     {
         // eslint-disable-next-line no-param-reassign
@@ -472,6 +468,7 @@ async function cacheLogPageData({ callSession, id, manifest, logType, triggerTyp
         platformName = platformInfo?.platformName ?? '';
     }
     const cacheLogPageData = {
+        ...(messageRenderId && { messageRenderId }),
         id,
         manifest,
         logType,
@@ -482,7 +479,7 @@ async function cacheLogPageData({ callSession, id, manifest, logType, triggerTyp
         logInfo,
         loggedContactId
     }
-    const key = callKey({ callSession }, 'cacheLogPageData');
+    const key = messageCacheKey ?? callKey({ callSession }, 'cacheLogPageData');
     await chrome.storage.local.set({ [key]: cacheLogPageData });
 }
 

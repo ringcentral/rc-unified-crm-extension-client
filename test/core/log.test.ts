@@ -981,3 +981,132 @@ describe('Bullhorn UIF calls', () => {
     expect(axios.post).not.toHaveBeenCalled();
   });
 });
+
+describe('Bullhorn UIF messages', () => {
+  const http = uif.setupCalls();
+  const input = {
+    logType: 'Message', isMain: true, contactId: '["Lead",42]', contactType: 'Lead',
+    additionalSubmission: { noteActions: 'SMS' },
+    logInfo: { conversationId: 'thread', conversationLogId: 'day', type: 'Fax',
+      messages: [{ id: 1, subject: 'hello', attachments: [{ type: 'RenderedDocument', link: 'https://safe.example/fax' }] }] },
+  };
+  const key = (part: string) => JSON.stringify(['bullhornMessage', uif.origin, '123', 'A', 'rc-crm-conversation-' + part + '-day']);
+
+  it('writes without legacy credentials, sanitizes nested URLs and renews the sent token', async () => {
+    seedStorage({ rcAdditionalSubmission: { extra: 'value' }, userSettings: { overridingPhoneNumberFormat: { value: 'E164' } } });
+    http.mockResolvedValue(Response.json({ successful: true, logIds: ['1'] }, { headers: { 'x-refreshed-jwt-token': 'next' } }));
+    const core = await loadLogCore();
+    expect(await core.addLog({ ...input, logInfo: { ...input.logInfo, rcAccessToken: 'private',
+      entities: [{ body: 'body https://example.org/?access%5Ftoken=private', downloadUrl: 'private',
+        link: 'https://example.org/?signature=private' }] } })).toBe(true);
+    expect(http).toHaveBeenCalledExactlyOnceWith(uif.origin + '/messageLog', expect.objectContaining({
+      method: 'POST', credentials: 'omit', redirect: 'error', headers: { Authorization: 'Bearer first', 'Content-Type': 'application/json' },
+    }));
+    const body = String(http.mock.calls[0][1].body);
+    expect(body).not.toContain('private');
+    expect(JSON.parse(body)).toEqual({ contactId: 42, contactName: '', contactType: 'Lead',
+      logInfo: { ...input.logInfo, correspondents: [], entities: [{ body: 'body ' }] },
+      additionalSubmission: { noteActions: 'SMS', extra: 'value' }, overridingFormat: ['E164'] });
+    expect(readStorage()).toMatchObject({ bullhornUifSession: { token: 'next' }, [key('log')]: { logged: true },
+      [key('pref')]: { contact: { id: 42 }, additionalSubmission: { noteActions: 'SMS' } } });
+    expect(readStorage()['rc-crm-conversation-log-day']).toBeUndefined();
+    expect(trackSyncMessageLog).toHaveBeenCalledOnce();
+    expect(getRcAccessToken).not.toHaveBeenCalled();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('marks confirmed duplicates without tracking, shared=%s', async shared => {
+    const details = [{ title: 'Message', items: [{ id: '1', type: 'text', text: 'Already logged' }] }];
+    const returnMessage = { messageType: 'warning', message: 'Already logged', ttl: 1000, details };
+    http.mockResolvedValue(Response.json({ successful: true, logIds: [], returnMessage }));
+    await (await loadLogCore()).addLog({ ...input, logInfo: { ...input.logInfo, owner: shared ? { name: 'Team' } : undefined } });
+    expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ level: 'warning', message: 'Already logged', ttl: 1000, details }));
+    expect(readStorage()[key('log')]).toEqual({ logged: true });
+    expect(readStorage()[key('pref')]).toBeUndefined();
+    expect(trackSyncMessageLog).not.toHaveBeenCalled();
+  });
+
+  it('keeps selected CRM mappings separate from daily icons and preferences', async () => {
+    http.mockResolvedValue(Response.json({ successful: true, logIds: ['75', '75'], messageLogs: { 1: '75', 2: '75' } }));
+    expect(await (await loadLogCore()).addLog({ ...input, selectedMessageIds: [1, 2],
+      logInfo: { ...input.logInfo, selectedMessageIds: [3] } })).toBe(true);
+    expect(JSON.parse(String(http.mock.calls[0][1].body))).toMatchObject({ selectedMessageIds: [1, 2], logInfo: { selectedMessageIds: [3] } });
+    expect(readStorage()[key('log')]).toBeUndefined();
+    expect(readStorage()[key('pref')]).toBeUndefined();
+    expect(trackSyncMessageLog).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [400, 'Invalid JWT token', true],
+    [400, '{"successful":false}', false],
+    [401, '{"errorCode":"CRM_SESSION_REVOKED"}', true],
+    [200, '{"successful":false,"errorCode":"CRM_SESSION_INVALID"}', true],
+    [200, '{"successful":false,"returnMessage":{"message":"Busy","messageType":"warning"}}', false],
+    [200, '{"successful":true,"logIds":[null]}', false],
+    [200, '{"successful":true}', false],
+    [200, 'not JSON', false],
+    [503, '{"successful":true,"logIds":["1"]}', false],
+  ] as const)('rejects %i %s without replay', async (status, body, revoked) => {
+    seedStorage({ rcUnifiedCrmExtJwt: 'legacy' });
+    http.mockResolvedValue(new Response(body, { status }));
+    expect(await (await loadLogCore()).addLog(input)).toBe(false);
+    expect(http).toHaveBeenCalledOnce();
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(readStorage()[key('log')]).toBeUndefined();
+    expect(readStorage().bullhornUifSession).toEqual(revoked ? undefined : uif.session);
+    expect(trackSyncMessageLog).not.toHaveBeenCalled();
+    if (body.includes('Busy')) expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ message: 'Busy' }));
+  });
+
+  it.each([null, { title: 'Issue', items: [null] }, { title: 'Issue', items: [{ id: '1', type: 'html', text: 'unsafe' }] },
+    { title: 'Issue', items: [{ id: '1', type: 'text', text: {} }] }, { title: 1, items: [] }])(
+    'rejects malformed notification detail %j before success effects', async detail => {
+      const returnMessage = { messageType: 'warning', message: 'Invalid detail', details: [detail] };
+      http.mockResolvedValue(Response.json({ successful: true, logIds: ['1'], returnMessage }));
+      expect(await (await loadLogCore()).addLog(input)).toBe(false);
+      expect(readStorage()[key('log')]).toBeUndefined();
+      expect(readStorage()[key('pref')]).toBeUndefined();
+      expect(trackSyncMessageLog).not.toHaveBeenCalled();
+      expect(showNotification).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        level: 'warning', message: 'Message logging failed.', details: undefined,
+      }));
+    });
+
+  it('discards a late success including renewal after an owner change', async () => {
+    http.mockImplementation(async () => {
+      localStorage.setItem('sdk-rc-widgetplatform', JSON.stringify({ owner_id: '456' }));
+      return Response.json({ successful: true, logIds: ['1'] }, { headers: { 'x-refreshed-jwt-token': 'late' } });
+    });
+    expect(await (await loadLogCore()).addLog(input)).toBe(false);
+    expect(readStorage().bullhornUifSession).toEqual(uif.session);
+    expect(readStorage()[key('log')]).toBeUndefined();
+    expect(showNotification).not.toHaveBeenCalled();
+  });
+
+  it('retains legacy Axios for admin-managed OAuth', async () => {
+    uif.getManifest.mockResolvedValue({ platforms: { bullhorn: { auth: { type: 'oauth', oauth: { adminManaged: { enabled: true } } } } } });
+    seedStorage({ rcUnifiedCrmExtJwt: 'legacy' });
+    vi.mocked(axios.post).mockResolvedValueOnce({ data: { successful: true, logIds: [] } });
+    await (await loadLogCore()).addLog({ ...input, logInfo: { ...input.logInfo }, serverUrl: uif.manifest.serverUrl });
+    expect(axios.post).toHaveBeenCalledWith(uif.manifest.serverUrl + '/messageLog',
+      expect.objectContaining({ logInfo: expect.objectContaining({ rcAccessToken: 'rc-access-token' }) }));
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('does not revoke a newer token or show a muted warning', async () => {
+    http.mockImplementationOnce(async () => {
+      seedStorage({ bullhornUifSession: { ...uif.session, token: 'newer' } });
+      return Response.json({ errorCode: 'CRM_SESSION_REVOKED' }, { status: 401 });
+    });
+    expect(await (await loadLogCore()).addLog({ ...input, isShowNotification: false })).toBe(false);
+    expect(readStorage().bullhornUifSession.token).toBe('newer');
+    expect(showNotification).not.toHaveBeenCalled();
+  });
+
+  it('never falls back to legacy when the UIF session is missing', async () => {
+    seedStorage({ rcUnifiedCrmExtJwt: 'legacy', bullhornUifSession: null });
+    expect(await (await loadLogCore()).addLog(input)).toBe(false);
+    expect(http).not.toHaveBeenCalled();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+});
