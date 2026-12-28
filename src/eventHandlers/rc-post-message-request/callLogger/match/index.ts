@@ -1,3 +1,4 @@
+import { callContext, callKey, current } from '../../../../service/bullhornCalls';
 import logCore from '../../../../core/log';
 import userCore from '../../../../core/user';
 import { responseMessage } from '../../../../lib/util';
@@ -58,6 +59,8 @@ async function recoverManualReadiness(sessionId: string, readiness: UnknownRecor
 }
 
 async function onEvent({ data, manifest, platformInfo, platformName, platform }: EventOptions) {
+    const ctx = await callContext();
+    const key = (id: string) => callKey(ctx, 'rc-crm-call-log-' + id);
     void platformInfo;
     void platformName;
     let callLogMatchData: UnknownRecord = {};
@@ -65,20 +68,26 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
     const { userSettings } = await chrome.storage.local.get('userSettings') as { userSettings: UnknownRecord };
     // existingCallLogRecords: call logs in local storage
     const existingCallLogRecords = await chrome.storage.local.get(
-        data.body.sessionIds.map(sessionId => `rc-crm-call-log-${sessionId}`)
+        data.body.sessionIds.map(sessionId => key(sessionId))
     ) as UnknownRecord;
     for (const sessionId of data.body.sessionIds) {
         // match existing records
-        if (existingCallLogRecords[`rc-crm-call-log-${sessionId}`]) {
-            callLogMatchData[sessionId] = [{ id: sessionId, note: '', contact: { id: existingCallLogRecords[`rc-crm-call-log-${sessionId}`].contact?.id } }];
+        if (existingCallLogRecords[key(sessionId)]) {
+            callLogMatchData[sessionId] = [{ id: sessionId, note: '', contact: { id: existingCallLogRecords[key(sessionId)].contact?.id } }];
         } else {
             // register non-existing records to be checked online
             noLocalMatchedSessionIds.push(sessionId);
         }
     }
     if (noLocalMatchedSessionIds.length > 0) {
-        const { successful, callLogs = [] } = await logCore.getLog({ serverUrl: manifest.serverUrl, logType: 'Call', sessionIds: noLocalMatchedSessionIds.toString(), requireDetails: false }) as UnknownRecord;
+        const { successful, callLogs = [] } = await logCore.getLog({ ...ctx, serverUrl: manifest.serverUrl, logType: 'Call', sessionIds: noLocalMatchedSessionIds.toString(), requireDetails: false }) as UnknownRecord;
         // Case: no local record, but online DB check says YES
+        if (!await current(ctx)) return;
+        if (ctx.callSession && !successful) {
+            for (const sessionId of noLocalMatchedSessionIds) {
+                callLogMatchData[sessionId] = [{ type: 'status', status: 'failed', message: 'Unable to check call log' }];
+            }
+        }
         if (successful) {
             const newLocalMatchedCallLogRecords: UnknownRecord = {};
             for (const sessionId of noLocalMatchedSessionIds) {
@@ -97,11 +106,12 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
                 else {
                     // correspondingLog: if matched => exsiting log record in online DB for this sessionId
                     if (correspondingLog?.matched) {
-                        const localNote = await logCore.getCachedNote({ sessionId });
+                        const localNote = await logCore.getCachedNote({ ...ctx, sessionId });
                         if (localNote) {
                             callLogMatchData[sessionId] = [{ id: sessionId, note: localNote }];
                             // update online record with local note
                             await logCore.updateLog({
+                                ...ctx,
                                 serverUrl: manifest.serverUrl,
                                 logType: 'Call',
                                 telephonySessionId: correspondingLog.telephonySessionId,
@@ -112,7 +122,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
                         else {
                             callLogMatchData[sessionId] = [{ id: sessionId, note: '' }];
                         }
-                        newLocalMatchedCallLogRecords[`rc-crm-call-log-${sessionId}`] = { logId: correspondingLog.logId, contact: { id: correspondingLog.contact?.id } };
+                        newLocalMatchedCallLogRecords[key(sessionId)] = { logId: correspondingLog.logId, contact: { id: correspondingLog.contact?.id } };
                     }
                     else {
                         if (isCallQueue[`is-call-queue-${sessionId}`]?.isQueue && isCallQueue[`is-call-queue-${sessionId}`]?.warning) {
@@ -127,6 +137,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
                     }
                 }
             }
+            if (!await current(ctx)) return;
             await chrome.storage.local.set(newLocalMatchedCallLogRecords);
         }
     }
@@ -150,6 +161,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
             }
         }
     }
+    if (!await current(ctx)) return;
     responseMessage(
         data.requestId,
         {

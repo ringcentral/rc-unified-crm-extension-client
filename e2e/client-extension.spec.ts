@@ -850,6 +850,67 @@ test.describe('App Connect extension smoke', () => {
     ]));
   });
 
+  test('creates, reads and edits one Bullhorn Note against a simulated UIF origin', async () => {
+    const origin = 'https://cae.example';
+    test.skip(process.env.BULLHORN_UIF_ORIGIN !== origin, 'Build with BULLHORN_UIF_ORIGIN=https://cae.example');
+    const popup = await openPopupPage(extension);
+    const manifest = e2eCallLogManifest(server.origin);
+    const bullhorn = { ...manifest.platforms.salesforce, name: 'bullhorn', displayName: 'Bullhorn', auth: { type: 'oauth' } };
+    const event = e2eManualCallLogFormEvent();
+    const { sessionId } = event.body.call;
+    event.body.formData.contact = JSON.stringify(['Lead', 701]);
+    const session = { origin, owner: 'e2e-owner', id: 'attempt', token: 'fixture-jwt' };
+    const key = (field: string) => JSON.stringify(['bullhornCall', origin, session.owner, session.id, field]);
+    const contact = { id: 701, name: 'E2E Caller', type: 'Lead' };
+    const customCrmManifest = { ...manifest, platforms: { bullhorn } };
+    await seedCallLoggerState(extension, server.origin, {
+      customCrmManifest, 'platform-info': { platformName: 'bullhorn' }, bullhornUifSession: session,
+      [key('cacheLogPageData')]: { id: sessionId, manifest: customCrmManifest, platformName: 'bullhorn',
+        direction: 'Inbound', contactInfo: [contact] },
+    });
+    await installWidgetMessageCapture(popup);
+    let note = '';
+    const writes: string[] = [];
+    const details: string[] = [];
+    await extension.context.route(origin + '/callLog**', async route => {
+      const request = route.request();
+      expect(request.headers().authorization).toBe('Bearer fixture-jwt');
+      if (request.method() === 'GET') {
+        const query = new URL(request.url()).searchParams;
+        expect(query.get('sessionIds')).toBe(sessionId);
+        const row = { sessionId, matched: !!note };
+        if (query.get('requireDetails') === 'true') details.push(note);
+        return route.fulfill({ json: { successful: true, logs: [note
+          ? { ...row, logId: 801, contact, logData: { note } } : row] } });
+      }
+      const body = request.postDataJSON();
+      expect(body.logInfo?.sessionId ?? body.sessionId).toBe(sessionId);
+      if (request.method() === 'POST') expect(body.contactId).toBe(701);
+      writes.push(request.method());
+      note = body.note;
+      return route.fulfill({ json: { successful: true, logId: 801 } });
+    });
+    await popup.evaluate(data => window.postMessage(data, '*'), event);
+    const savedKey = key('rc-crm-call-log-' + sessionId);
+    await expect.poll(async () => (await readExtensionStorage(extension, [savedKey]))[savedKey]).toMatchObject({ logId: 801 });
+    await popup.evaluate(id => window.postMessage({ type: 'rc-expandable-call-note-open', sessionId: id }, '*'), sessionId);
+    const button = popup.locator('#react-container button').first();
+    const readNote = async (expected: string) => {
+      await button.click();
+      await expect.poll(async () => JSON.stringify(await getWidgetMessages(popup))).toContain(expected);
+    };
+    await readNote('Manual call note');
+    event.requestId = 'e2e-edit';
+    event.body.formData.triggerType = 'editLog';
+    event.body.formData.note = 'Edited Bullhorn note';
+    await popup.evaluate(data => window.postMessage(data, '*'), event);
+    await expect.poll(() => note).toBe('Edited Bullhorn note');
+    await readNote('Edited Bullhorn note');
+    expect(details).toEqual(['Manual call note', 'Edited Bullhorn note']);
+    expect(writes).toEqual(['POST', 'PATCH']);
+    expect(server.requests.filter(request => request.path === '/callLog')).toEqual([]);
+  });
+
   test('logs an inbound call through the popup call logger flow', async () => {
     const state = await seedCallLoggerState(extension, server.origin);
     const popupPage = await openPopupPage(extension);

@@ -1,3 +1,4 @@
+import { callContext, draftKey, createCall, readCalls, editCall, uploadDraft, current } from '../service/bullhornCalls';
 import axios from 'axios';
 import { isObjectEmpty, showNotification, getRcAccessToken, getRcCallLogIdentity } from '../lib/util';
 import { trackSyncCallLog, trackSyncMessageLog } from '../lib/analytics';
@@ -13,33 +14,37 @@ function getWidgetFrameWindow(): Window {
 }
 
 // Input {id} = sessionId from RC
-export async function addLog({
-  serverUrl,
-  logType,
-  logInfo,
-  isMain,
-  subject,
-  note,
-  aiNote,
-  transcript,
-  contactId,
-  contactType,
-  contactName,
-  additionalSubmission,
-  activityCompletionReady,
-  isShowNotification = true,
-}: UnknownRecord): Promise<void> {
+export async function addLog(input: UnknownRecord): Promise<boolean | void> {
+  const {
+    serverUrl,
+    logType,
+    logInfo,
+    isMain,
+    subject,
+    note,
+    aiNote,
+    transcript,
+    contactId,
+    contactType,
+    contactName,
+    additionalSubmission: submittedFields,
+    activityCompletionReady,
+    isShowNotification = true,
+  } = input;
   if (logType === 'Call' && hasProvisionalCallSessionId(logInfo)) {
     if (isShowNotification) {
       showNotification({ level: 'warning', message: t('notifications.warning.provisionalCallSession'), ttl: 3000 });
     }
     return;
   }
+  if (logType === 'Call') {
+    const { callSession } = await callContext(input);
+    if (callSession) return createCall(callSession, input);
+  }
   const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as UnknownRecord;
   const { userSettings } = await chrome.storage.local.get({ userSettings: {} }) as UnknownRecord;
   const { rcAdditionalSubmission } = await chrome.storage.local.get({ rcAdditionalSubmission: {} }) as UnknownRecord;
-  // eslint-disable-next-line no-param-reassign
-  additionalSubmission = { ...additionalSubmission, ...rcAdditionalSubmission };
+  const additionalSubmission = { ...submittedFields, ...rcAdditionalSubmission };
   const overridingPhoneNumberFormat = [];
   if (userSettings?.overridingPhoneNumberFormat?.value) {
     overridingPhoneNumberFormat.push(userSettings.overridingPhoneNumberFormat.value);
@@ -52,7 +57,6 @@ export async function addLog({
   }
 
   if (subject) {
-    // eslint-disable-next-line no-param-reassign
     logInfo['customSubject'] = subject;
   }
   let addLogRes: any;
@@ -64,18 +68,17 @@ export async function addLog({
           const { extensionNumber, hashedExtensionId } = await getRcCallLogIdentity();
           // case: if call is recorded and recording is ready
           if (logInfo.recording) {
-            // eslint-disable-next-line no-param-reassign
             logInfo.recording.downloadUrl = `${logInfo.recording.contentUri}?accessToken=${rcAccessToken}`;
           }
           else {
             // case: if call is recorded but recording isn't ready, use '(pending...)' as temporary placeholder
             const hasRecording = await chrome.storage.local.get(`rec-link-${logInfo.sessionId}`) as UnknownRecord;
             if (hasRecording[`rec-link-${logInfo.sessionId}`]) {
-              // eslint-disable-next-line no-param-reassign
               logInfo.recording = hasRecording[`rec-link-${logInfo.sessionId}`];
             }
           }
           const voicemailRecording = await resolveVoicemailRecording(logInfo);
+          if (!await current({ callSession: null })) return false;
           addLogRes = await axios.post(`${serverUrl}/callLog`, { logInfo, note, aiNote, transcript, ...voicemailRecording, additionalSubmission, overridingFormat: overridingPhoneNumberFormat, contactId, contactType, contactName, extensionNumber, hashedExtensionId, activityCompletionReady });
           if (addLogRes.data.successful) {
             trackSyncCallLog({ hasNote: note !== '' });
@@ -103,7 +106,6 @@ export async function addLog({
         break;
       case 'Message':
         if (logInfo.type === 'Fax' || (logInfo.type === 'SMS' && logInfo.messages.some((m: UnknownRecord) => m.attachments.some((a: UnknownRecord) => a.type === 'MmsAttachment')))) {
-          // eslint-disable-next-line no-param-reassign
           logInfo.rcAccessToken = rcAccessToken;
         }
         addLogRes = await axios.post(`${serverUrl}/messageLog`, { logInfo, additionalSubmission, overridingFormat: overridingPhoneNumberFormat, contactId, contactType, contactName });
@@ -134,7 +136,12 @@ export async function addLog({
   }
 }
 
-export async function getLog({ serverUrl, logType, sessionIds, requireDetails }: UnknownRecord): Promise<any> {
+export async function getLog(input: UnknownRecord): Promise<any> {
+  const { serverUrl, logType, sessionIds, requireDetails } = input;
+  if (logType === 'Call') {
+    const { callSession } = await callContext(input);
+    if (callSession) return readCalls(callSession, sessionIds, requireDetails);
+  }
   const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as UnknownRecord;
   if (rcUnifiedCrmExtJwt) {
     switch (logType) {
@@ -149,6 +156,7 @@ export async function getLog({ serverUrl, logType, sessionIds, requireDetails }:
             extensionNumber,
             hashedExtensionId,
           });
+          if (!await current({ callSession: null })) return { successful: false, callLogs: [] };
           const callLogRes = await axios.get(`${serverUrl}/callLog?${query.toString()}`, {
             headers: { Authorization: `Bearer ${rcUnifiedCrmExtJwt}` },
           });
@@ -176,7 +184,12 @@ export function openLog({ manifest, platformName, hostname, logId, contactType, 
   window.open(logPageUrl);
 }
 
-export async function updateLog({ serverUrl, logType, telephonySessionId, sessionId, recordingLink, recordingDownloadLink, voicemailLink, voicemailMessageId, call, subject, note, startTime, duration, aiNote, transcript, result, direction, from, to, activityCompletionReady, isShowNotification }: UnknownRecord): Promise<void> {
+export async function updateLog(input: UnknownRecord): Promise<boolean | void> {
+  const { serverUrl, logType, telephonySessionId, sessionId, recordingLink, recordingDownloadLink, voicemailLink, voicemailMessageId, call, subject, note, startTime, duration, aiNote, transcript, result, direction, from, to, activityCompletionReady, isShowNotification } = input;
+  if (logType === 'Call') {
+    const { callSession } = await callContext(input);
+    if (callSession) return editCall(callSession, input);
+  }
   const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as UnknownRecord;
   const { rcAdditionalSubmission } = await chrome.storage.local.get({ rcAdditionalSubmission: {} }) as UnknownRecord;
   void rcAdditionalSubmission;
@@ -209,6 +222,7 @@ export async function updateLog({ serverUrl, logType, telephonySessionId, sessio
             hashedExtensionId,
             activityCompletionReady,
           };
+          if (!await current({ callSession: null })) return false;
           const callLogRes = await axios.patch(`${serverUrl}/callLog`, patchBody);
           if (isShowNotification) {
             showNotification({ level: callLogRes.data.returnMessage?.messageType ?? 'warning', message: callLogRes.data.returnMessage?.message ?? t('notifications.warning.callLogUpdateFailed'), ttl: callLogRes.data.returnMessage?.ttl ?? 3000, details: callLogRes.data.returnMessage?.details });
@@ -218,25 +232,29 @@ export async function updateLog({ serverUrl, logType, telephonySessionId, sessio
   }
 }
 
-export async function cacheCallNote({ sessionId, note }: UnknownRecord): Promise<void> {
-  const noteToCache: UnknownRecord = {};
-  noteToCache[sessionId] = note;
-  await chrome.storage.local.set(noteToCache);
+export async function cacheCallNote(input: UnknownRecord): Promise<void> {
+  const ctx = await callContext(input);
+  if (await current(ctx)) await chrome.storage.local.set({ [draftKey(ctx, input.sessionId)]: input.note });
 }
 
-export async function getCachedNote({ sessionId, telephonySessionId }: UnknownRecord): Promise<any> {
-  if (telephonySessionId && telephonySessionId !== sessionId) {
-    const cachedNotes = await chrome.storage.local.get([sessionId, telephonySessionId]) as UnknownRecord;
-    return cachedNotes[sessionId] ?? cachedNotes[telephonySessionId] ?? '';
+export async function getCachedNote(input: UnknownRecord): Promise<any> {
+  const ctx = await callContext(input);
+  const primary = draftKey(ctx, input.sessionId);
+  const fallback = draftKey(ctx, input.telephonySessionId || input.sessionId);
+  const cached = await chrome.storage.local.get(primary === fallback ? primary : [primary, fallback]);
+  return await current(ctx) ? cached[primary] ?? cached[fallback] ?? '' : '';
+}
+
+export async function uploadCacheNote(input: UnknownRecord): Promise<void> {
+  const { serverUrl, sessionId } = input;
+  const ctx = await callContext(input);
+  if (ctx.callSession) {
+    const note = await getCachedNote({ ...input, ...ctx });
+    return uploadDraft(ctx.callSession, sessionId, note);
   }
-  const cachedNote = await chrome.storage.local.get(sessionId) as UnknownRecord;
-  return cachedNote[sessionId] ?? '';
-}
-
-export async function uploadCacheNote({ serverUrl, sessionId }: UnknownRecord): Promise<void> {
   const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as UnknownRecord;
   const cachedNote = await chrome.storage.local.get(sessionId) as UnknownRecord;
-  if (rcUnifiedCrmExtJwt && cachedNote[sessionId]) {
+  if (rcUnifiedCrmExtJwt && cachedNote[sessionId] && await current(ctx)) {
     const postBody = {
       sessionId,
       note: cachedNote[sessionId],

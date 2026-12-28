@@ -12,12 +12,15 @@ export async function getImplementedInterfaces({
 }: GetImplementedInterfacesOptions): Promise<void> {
   const origin = uifOrigin(platformName, manifest.platforms?.[platformName]);
   if (origin) {
+    // Never retain optional call flags from an earlier connector if discovery fails.
+    await chrome.storage.local.remove('implementedInterfaces');
     const response = await request(origin + '/implementedInterfaces?platform=bullhorn', {});
     const capabilities = await response.json();
     if (response.status !== 200 || capabilities?.successful === false
       || !['findContact', 'findContactWithName', 'createContact'].every(key => capabilities?.[key] === true)) {
       throw new Error('Invalid Bullhorn capabilities');
     }
+    // Selection persists platform-info after this discovery request.
     await chrome.storage.local.set({ implementedInterfaces: capabilities });
     return;
   }

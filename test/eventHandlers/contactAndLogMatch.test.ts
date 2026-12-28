@@ -1,3 +1,4 @@
+import * as uif from '../helpers/bullhornCalls';
 import { loadModule } from '../helpers/loadModule';
 import { getWidgetPostMessages } from '../setup/widgetFrameMock';
 import { readStorage, seedStorage } from '../setup/storageHelpers';
@@ -565,5 +566,26 @@ describe('contact and call-log match handlers', () => {
       reason: 'complete-data-fallback',
     });
     expect(util.responseMessage).toHaveBeenCalledWith('request-recovery', { data: {} });
+  });
+});
+
+describe('Bullhorn UIF widget matcher', () => {
+  uif.setupCalls();
+  it('isolates legacy and replaced matches and reports failed reads as unavailable', async () => {
+    seedStorage({ 'rc-crm-call-log-s1': { contact: { id: 'legacy' } } });
+    const getLog = vi.fn()
+      .mockResolvedValueOnce({ successful: true, callLogs: [{ sessionId: 's1', matched: true, logId: '801' }] })
+      .mockResolvedValueOnce({ successful: false, callLogs: [] });
+    const { handler, util } = await loadMatchHandler('../../src/eventHandlers/rc-post-message-request/callLogger/match/index.ts',
+      { logCore: { getLog } });
+    const event = { manifest: uif.manifest, data: { requestId: 'request', body: { sessionIds: ['s1'] } } };
+    await handler.onEvent(event);
+    await handler.onEvent(event);
+    expect(getLog).toHaveBeenCalledTimes(1);
+    expect(readStorage()['rc-crm-call-log-s1'].contact.id).toBe('legacy');
+    seedStorage({ bullhornUifSession: { ...uif.session, id: 'B' } });
+    await handler.onEvent(event);
+    expect(getLog).toHaveBeenCalledTimes(2);
+    expect(util.responseMessage).toHaveBeenLastCalledWith('request', { data: { s1: [expect.objectContaining({ status: 'failed' })] } });
   });
 });

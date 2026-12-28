@@ -56,6 +56,29 @@ describe('Loading component and root entrypoint', () => {
     expect(container.querySelector('[data-component="RcLoading"]').dataset.loading).toBe('false');
   });
 
+  it('only lets the latest owner dismiss loading, including unowned legacy events', async () => {
+    const Loading = (await import('../../src/components/loading.tsx')).default;
+    container = document.createElement('div');
+    await act(async () => { ReactDOM.render(<Loading />, container); });
+    const send = (state: string, ownerId?: string) => act(() => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'rc-log-modal-loading-' + state, ownerId } }));
+    });
+    const loading = () => container.querySelector('[data-component="RcLoading"]').dataset.loading;
+    send('on', 'A');
+    send('on', 'B');
+    send('off', 'A');
+    send('off');
+    expect(loading()).toBe('true');
+    send('off', 'B');
+    expect(loading()).toBe('false');
+    send('on', 'C');
+    send('on');
+    send('off', 'C');
+    expect(loading()).toBe('true');
+    send('off');
+    expect(loading()).toBe('false');
+  });
+
   it('restores locale before rendering the root application shell', async () => {
     vi.resetModules();
     container = document.createElement('div');

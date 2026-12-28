@@ -1,3 +1,4 @@
+import * as uif from '../helpers/bullhornCalls';
 import axios from 'axios';
 import { showNotification, getRcAccessToken, getRcCallLogIdentity, isObjectEmpty, refreshRCToken } from '../../src/lib/util.ts';
 import { trackSyncCallLog, trackSyncMessageLog } from '../../src/lib/analytics.ts';
@@ -788,5 +789,195 @@ describe('log core', () => {
       description: 'conflicts.multipleAssociations',
       type: 'Call',
     });
+  });
+});
+
+describe('Bullhorn UIF calls', () => {
+  const http = uif.setupCalls();
+  const call = { sessionId: 's1', telephonySessionId: 't1', duration: 180, recording: { link: 'https://media.example/1',
+    contentUri: 'private', downloadUrl: 'https://example.com?accessToken=private' },
+    legs: [{ recording: { link: 'https://example.com/?media=https%3A%2F%2Fx%3Faccess_token%3Dprivate' } }] };
+  const options = { serverUrl: uif.manifest.serverUrl, logType: 'Call', logInfo: call, contactId: 701, contactType: 'Contact',
+    additionalSubmission: { noteActions: 'Call', adminAssignedUserToken: 'private' } };
+  const fields = { extensionNumber: '101', hashedExtensionId: 'hash-1' };
+
+  it('creates, rotates, reads ordered batches including repeats and edits without RC credentials', async () => {
+    const core = await loadLogCore();
+    const ids = ['s1', 's2', 's1', 's 4', 's&5', 's6'];
+    const logs = ids.map(sessionId => sessionId === 's1'
+      ? { sessionId, matched: true, logId: '801', logData: { note: 'test', dispositions: { noteActions: 'Call' } } }
+      : { sessionId, matched: false });
+    http.mockResolvedValueOnce(Response.json({ successful: true, logId: 801 }, { headers: { 'x-refreshed-jwt-token': 'next' } }))
+      .mockResolvedValueOnce(Response.json({ successful: true, logs: logs.slice(0, 5) }))
+      .mockResolvedValueOnce(Response.json({ successful: true, logs: logs.slice(5) }))
+      .mockResolvedValueOnce(Response.json({ successful: true, logId: 801, updatedNote: '<b>Agent notes</b>' }));
+    expect(await core.addLog(options)).toBe(true);
+    expect(getWidgetPostMessages()).toContainEqual({ message: { type: 'rc-adapter-trigger-call-logger-match', sessionIds: ['s1'] }, targetOrigin: '*' });
+    expect(await core.getLog({ ...options, sessionIds: ids, requireDetails: true })).toEqual({ successful: true, callLogs: logs });
+    expect(await core.updateLog({ ...options, sessionId: 's1', duration: 0, note: 'edit', recordingDownloadLink: 'private' })).toBe(true);
+    expect(http).toHaveBeenCalledTimes(4);
+    http.mock.calls.forEach(([url, init], index) => {
+      expect(String(url).split('?')[0]).toBe(uif.origin + '/callLog');
+      expect(init).toMatchObject({ method: ['POST', 'GET', 'GET', 'PATCH'][index], credentials: 'omit', redirect: 'error',
+        headers: { Authorization: 'Bearer ' + (index ? 'next' : 'first') } });
+      expect(JSON.stringify(init)).not.toContain('private');
+    });
+    for (const i of [1, 2]) {
+      expect(Object.fromEntries(new URL(String(http.mock.calls[i][0])).searchParams)).toEqual({
+        ...fields, requireDetails: 'true', sessionIds: (i === 1 ? ids.slice(0, 5) : ids.slice(5)).join(','),
+      });
+    }
+    expect(JSON.parse(String(http.mock.calls[0][1].body))).toMatchObject({ ...fields, contactId: 701,
+      logInfo: { sessionId: 's1', duration: 180, recording: { link: 'https://media.example/1' } }, additionalSubmission: { noteActions: 'Call' } });
+    expect(JSON.parse(String(http.mock.calls[3][1].body))).toMatchObject({ ...fields, sessionId: 's1', duration: 0, note: 'edit' });
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(getRcAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('preserves escaped URLs and percent signs in create, edit and cached notes', async () => {
+    const core = await loadLogCore();
+    const note = 'See https://example.org/a%20b for 50% off';
+    for (let i = 0; i < 3; i++) http.mockResolvedValueOnce(Response.json({ successful: true, logId: 801 }));
+    expect(await core.addLog({ ...options, note, aiNote: 'Before https://media.example/?access_token=private after' })).toBe(true);
+    expect(await core.updateLog({ ...options, sessionId: 's1', note })).toBe(true);
+    await core.cacheCallNote({ sessionId: 's1', note });
+    await core.uploadCacheNote(call);
+    expect(http.mock.calls.map(([, init]) => JSON.parse(String(init.body)).note)).toEqual([note, note, note]);
+    expect(JSON.parse(String(http.mock.calls[0][1].body)).aiNote).toBe('Before  after');
+  });
+
+  it('isolates drafts by OAuth attempt and uploads only a supported nonempty draft', async () => {
+    const core = await loadLogCore();
+    seedStorage({ s1: 'legacy' });
+    await core.cacheCallNote({ sessionId: 't1', note: 'draft' });
+    http.mockResolvedValueOnce(Response.json({ successful: true, returnMessage: 'Note cache saved' }));
+    await core.uploadCacheNote(call);
+    expect(http).toHaveBeenCalledWith(uif.origin + '/callLog/cacheNote', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ sessionId: 's1', note: 'draft' }), headers: expect.objectContaining({ Authorization: 'Bearer first' }),
+    }));
+    seedStorage({ implementedInterfaces: {} });
+    await core.uploadCacheNote(call);
+    seedStorage({ bullhornUifSession: { ...uif.session, id: 'B' } });
+    expect(await core.getCachedNote(call)).toBe('');
+    expect(http).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['timeout', '429'])('retains authorization on a UIF renewal %s warning without replay', async cause => {
+    const core = await loadLogCore();
+    seedStorage({ crmAuthed: true, userSettings: { oneTimeLog: { value: false } }, crmUserInfo: { id: 123 } });
+    const before = readStorage();
+    const message = 'Bullhorn is temporarily unavailable. Please try again later.';
+    const headers = cause === 'timeout' ? { 'x-refreshed-jwt-token': 'rotated' } : {};
+    http.mockResolvedValueOnce(Response.json({
+      successful: false, returnMessage: { message, messageType: 'warning', ttl: 5000 },
+    }, { headers }));
+    expect(await core.updateLog({ ...options, sessionId: 's1', note: 'edit' })).toBe(false);
+    expect(http).toHaveBeenCalledTimes(1);
+    expect(showNotification).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ level: 'warning', message, ttl: 5000 }));
+    expect(getWidgetPostMessages()).toEqual([]);
+    expect(readStorage()).toEqual({ ...before, bullhornUifSession: {
+      ...uif.session, token: cause === 'timeout' ? 'rotated' : uif.session.token,
+    } });
+  });
+
+  it.each(['current', 'rotated', 'replaced'])('applies terminal invalid_grant only to the sent token (%s)', async state => {
+    const core = await loadLogCore();
+    const shared = { crmAuthed: true, crmUserInfo: { id: 123 }, userSettings: { oneTimeLog: { value: false } } };
+    seedStorage(shared);
+    const next = { ...uif.session, id: state === 'replaced' ? 'B' : uif.session.id, token: 'new' };
+    http.mockImplementationOnce(async () => {
+      if (state !== 'current') seedStorage({ bullhornUifSession: next });
+      return Response.json({ successful: false, errorCode: 'CRM_SESSION_REVOKED',
+        returnMessage: { message: 'User session expired. Please connect again.', messageType: 'warning', ttl: 5000 },
+      }, { status: 401 });
+    });
+    expect(await core.getLog({ ...options, sessionIds: 's1', requireDetails: true })).toEqual({ successful: false, callLogs: [] });
+    expect(http).toHaveBeenCalledTimes(1);
+    if (state === 'current') {
+      for (const key of ['bullhornUifSession', ...Object.keys(shared)]) expect(readStorage()).not.toHaveProperty(key);
+      expect(getWidgetPostMessages()).toEqual([{ message: { type: 'rc-adapter-update-authorization-status', authorized: false }, targetOrigin: '*' }]);
+      expect(showNotification).toHaveBeenCalledTimes(1);
+    } else {
+      expect(readStorage()).toMatchObject({ ...shared, bullhornUifSession: next });
+      expect(getWidgetPostMessages()).toEqual([]);
+      if (state === 'replaced') expect(showNotification).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([200, 401])('ignores stale completion with status %i', async status => {
+    const core = await loadLogCore();
+    const next = { ...uif.session, id: 'B', token: 'new' };
+    http.mockImplementationOnce(async () => {
+      seedStorage({ bullhornUifSession: next });
+      return Response.json(status === 200 ? { successful: true, logId: 801 } : { successful: false, errorCode: 'CRM_SESSION_REVOKED' },
+        { status, headers: { 'x-refreshed-jwt-token': 'stale' } });
+    });
+    expect(await core.addLog(options)).toBe(false);
+    expect(readStorage().bullhornUifSession).toEqual(next);
+    expect(getWidgetPostMessages()).toEqual([]);
+    expect(showNotification).not.toHaveBeenCalled();
+    expect(trackSyncCallLog).not.toHaveBeenCalled();
+  });
+
+  it('rejects malformed matches, invalid IDs and rate limits without replay or logout', async () => {
+    const core = await loadLogCore();
+    http.mockResolvedValueOnce(Response.json({ successful: true, logs: [{ sessionId: 'wrong', matched: false }] }))
+      .mockResolvedValueOnce(Response.json({ successful: true }))
+      .mockResolvedValueOnce(Response.json({}, { status: 429 }));
+    expect(await core.getLog({ ...options, sessionIds: 's1' })).toEqual({ successful: false, callLogs: [] });
+    expect(await core.addLog(options)).toBe(false);
+    expect(await core.addLog(options)).toBe(false);
+    expect(http).toHaveBeenCalledTimes(3);
+    expect(trackSyncCallLog).not.toHaveBeenCalled();
+    expect(readStorage().bullhornUifSession).toEqual(uif.session);
+  });
+
+  it('refreshes settings after a permission warning and suppresses further edits', async () => {
+    const core = await loadLogCore();
+    const returnMessage = { message: 'Cannot edit', messageType: 'warning', ttl: 5000 };
+    http.mockResolvedValueOnce(Response.json({ successful: true, logId: 801, returnMessage }))
+      .mockResolvedValueOnce(Response.json({ oneTimeLog: { value: true } }, { headers: { 'X-Bullhorn-Removed-Setting-Ids': '[]' } }));
+    expect(await core.updateLog({ ...options, sessionId: 's1' })).toBe(false);
+    expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ level: 'warning', message: 'Cannot edit' }));
+    expect(readStorage().userSettings).toEqual({ oneTimeLog: { value: true } });
+    await core.updateLog({ ...options, sessionId: 's1' });
+    expect(http).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps admin-managed OAuth on legacy Axios when the build includes UIF', async () => {
+    const admin = { auth: { type: 'oauth', oauth: { adminManaged: { enabled: true } } } };
+    uif.getManifest.mockResolvedValue({ platforms: { bullhorn: admin } });
+    seedStorage({ rcUnifiedCrmExtJwt: 'legacy' });
+    const core = await loadLogCore();
+    vi.mocked(axios.get).mockResolvedValueOnce({ data: { successful: true, logs: [] } });
+    await core.getLog({ ...options, sessionIds: 's1' });
+    expect(axios.get).toHaveBeenCalledWith(expect.stringContaining(uif.manifest.serverUrl + '/callLog?'),
+      { headers: { Authorization: 'Bearer legacy' } });
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('permits one-time creation and preserves a token rotated by another request', async () => {
+    const core = await loadLogCore();
+    seedStorage({ userSettings: { oneTimeLog: { value: true } } });
+    http.mockImplementationOnce(async () => {
+      seedStorage({ bullhornUifSession: { ...uif.session, token: 'newer' } });
+      return Response.json({ successful: true, logId: 801 }, { headers: { 'x-refreshed-jwt-token': 'older' } });
+    });
+    expect(await core.addLog(options)).toBe(true);
+    expect(await core.updateLog({ ...options, sessionId: 's1' })).toBe(false);
+    expect(http).toHaveBeenCalledTimes(1);
+    expect(readStorage().bullhornUifSession.token).toBe('newer');
+  });
+
+  it('disconnects on in-band invalid credentials and never falls back to legacy', async () => {
+    const core = await loadLogCore();
+    http.mockResolvedValueOnce(Response.json({ successful: false, errorCode: 'CRM_SESSION_INVALID' },
+      { headers: { 'x-refreshed-jwt-token': 'expired' } }));
+    await core.getLog({ ...options, sessionIds: 's1' });
+    expect(readStorage().bullhornUifSession).toBeUndefined();
+    seedStorage({ rcUnifiedCrmExtJwt: 'legacy' });
+    await core.addLog(options);
+    expect(http).toHaveBeenCalledTimes(1);
+    expect(axios.post).not.toHaveBeenCalled();
   });
 });

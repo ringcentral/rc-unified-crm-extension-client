@@ -1,4 +1,4 @@
-import { captureContactSession, uifOrigin } from '../../../service/bullhornAuth';
+import { callContext, current, callKey, type CallContext } from '../../../service/bullhornCalls';
 import { createdContact, placeholderFields } from '../contactCreation';
 import { sameContact } from '../../../lib/contactIdentity';
 import contactCore from '../../../core/contact';
@@ -14,7 +14,7 @@ import { t } from '../../../i18n';
 
 type UnknownRecord = Record<string, any>;
 
-type EventOptions = {
+type EventOptions = CallContext & {
     data: UnknownRecord;
     triggerTypeInUse: string;
     manifest: UnknownRecord;
@@ -33,14 +33,15 @@ function getWidgetFrameWindow(): Window {
     return document.querySelector<HTMLIFrameElement>('#rc-widget-adapter-frame')!.contentWindow!;
 }
 
-async function onEvent({ data, triggerTypeInUse, manifest, platformInfo, platformName, platform, contactPhoneNumber, userSettings, existingCalls, isAutoLog, isCallAutoPopup, isExtensionNumber }: EventOptions) {
+async function onEvent({ callSession, data, triggerTypeInUse, manifest, platformInfo, platformName, platform, contactPhoneNumber, userSettings, existingCalls, isAutoLog, isCallAutoPopup, isExtensionNumber }: EventOptions) {
     void platformInfo;
-    const origin = isAutoLog && !isCallAutoPopup && uifOrigin(platformName, manifest.platforms?.[platformName] ?? platform);
-    const contactSession = origin ? await captureContactSession(origin) : undefined;
+    const ctx = await callContext({ callSession });
+    const contactSession = ctx.callSession;
     const { matched: callContactMatched, returnMessage: callLogContactMatchMessage, contactInfo: callMatchedContact } = await contactCore.getContact({ contactSession, serverUrl: manifest.serverUrl, phoneNumber: contactPhoneNumber, platformName, isExtensionNumber });
+    if (!await current(ctx)) return;
     const cachedSearchContactKey = `rc-crm-search-contact-${contactPhoneNumber}`;
     const storageObj = await chrome.storage.local.get(cachedSearchContactKey) as UnknownRecord;
-    const cachedContacts = (storageObj[cachedSearchContactKey] || []) as UnknownRecord[];
+    const cachedContacts = contactSession ? [] : (storageObj[cachedSearchContactKey] || []) as UnknownRecord[];
     if (!callContactMatched) {
         window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
         // Unique: Google Sheets
@@ -71,7 +72,7 @@ async function onEvent({ data, triggerTypeInUse, manifest, platformInfo, platfor
         logInfo = existingCalls.find(l => l.sessionId == data.body.call.sessionId).logData;
     }
     else {
-        logInfo.note = await logCore.getCachedNote({
+        logInfo.note = await logCore.getCachedNote({ ...ctx,
             sessionId: data.body.call.sessionId,
             telephonySessionId: data.body.call.telephonySessionId,
         }) ?? "";
@@ -85,6 +86,7 @@ async function onEvent({ data, triggerTypeInUse, manifest, platformInfo, platfor
         isVoicemail: false
     });
 
+    if (!await current(ctx)) return;
     if (isAutoLog && !isCallAutoPopup) {
         let autoLogConflictWarningMessage = null;
         // Case: auto log but encountering multiple selection that needs user input, so shown as conflicts
@@ -108,7 +110,7 @@ async function onEvent({ data, triggerTypeInUse, manifest, platformInfo, platfor
                         additionalSubmission
                     }) as UnknownRecord;
                     defaultingContact = createdContact(newContactInfo);
-                    if (!defaultingContact) return;
+                    if (!defaultingContact || !await current(ctx)) return;
                     if (defaultingContact?.id && userCore.getopenContactPageAfterCreationSetting(userSettings).value) {
                         await contactCore.openContactPage({
                             manifest,
@@ -177,14 +179,15 @@ async function onEvent({ data, triggerTypeInUse, manifest, platformInfo, platfor
                 `Outbound Call to ${defaultingContact?.name ?? ''}`;
             if (existingCalls?.length > 0 && existingCalls[0]?.matched) {
                 // Ensure we get the most recent cached note
-                const cachedNote = await logCore.getCachedNote({
+                const cachedNote = await logCore.getCachedNote({ ...ctx,
                     sessionId: data.body.call.sessionId,
                     telephonySessionId: data.body.call.telephonySessionId,
                 });
-                const noteToUse = cachedNote || logInfo.note || '';
+                const noteToUse = cachedNote || logInfo.note || (contactSession ? undefined : '');
 
                 await logCore.updateLog({
                     serverUrl: manifest.serverUrl,
+                    ...ctx,
                     logType: 'Call',
                     telephonySessionId: data.body.call.telephonySessionId,
                     sessionId: data.body.call.sessionId,
@@ -205,9 +208,10 @@ async function onEvent({ data, triggerTypeInUse, manifest, platformInfo, platfor
             }
             else {
                 // auto log
-                await logCore.addLog(
+                const saved = await logCore.addLog(
                     {
                         serverUrl: manifest.serverUrl,
+                        ...ctx,
                         logType: 'Call',
                         logInfo: data.body.call,
                         isMain: true,
@@ -221,32 +225,36 @@ async function onEvent({ data, triggerTypeInUse, manifest, platformInfo, platfor
                         contactName: defaultingContact?.name,
                         activityCompletionReady: data.body.activityCompletionReady ?? false
                     });
+                if ((contactSession && !saved) || !await current(ctx)) return;
                 const { implementedInterfaces } = await chrome.storage.local.get({ implementedInterfaces: null }) as { implementedInterfaces?: UnknownRecord | null };
                 const supportDisposition = implementedInterfaces?.upsertCallDisposition;
                 if (supportDisposition && !isObjectEmpty(autoSelectAdditionalSubmission) && !userCore.getOneTimeLogSetting(userSettings).value) {
                     await dispositionCore.upsertDisposition({
                         serverUrl: manifest.serverUrl,
+                        ...ctx,
                         logType: 'Call',
                         sessionId: data.body.call.sessionId,
-                        dispositions: { ...autoSelectAdditionalSubmission, note: logInfo.note ?? "" }
+                        dispositions: { ...autoSelectAdditionalSubmission, ...(contactSession && { copyToContactComments: false }), note: logInfo.note ?? "" }
                     });
                 }
             }
         }
-        if (requireManualDisposition) {
+        if (requireManualDisposition && await current(ctx)) {
             showNotification({ level: 'warning', message: 'Manual disposition might be needed. Please edit logged call to disposition.', ttl: 5000 });
         }
     }
     // Case: auto log OFF and manual -> open log page
     else if (data.body.redirect) {
         let loggedContactId = null;
-        const existingCallLogRecord = await chrome.storage.local.get(`rc-crm-call-log-${data.body.call.sessionId}`) as UnknownRecord;
-        if (existingCallLogRecord[`rc-crm-call-log-${data.body.call.sessionId}`]) {
-            loggedContactId = existingCallLogRecord[`rc-crm-call-log-${data.body.call.sessionId}`].contact?.id ?? null;
+        const key = callKey(ctx, `rc-crm-call-log-${data.body.call.sessionId}`);
+        const existingCallLogRecord = await chrome.storage.local.get(key) as UnknownRecord;
+        if (existingCallLogRecord[key]) {
+            loggedContactId = existingCallLogRecord[key].contact?.id ?? null;
         }
         await cacheLogPageData({
             id: data.body.call.sessionId,
             manifest,
+            ...ctx,
             logType: 'Call',
             triggerType: triggerTypeInUse,
             platformName,
@@ -292,6 +300,7 @@ async function onEvent({ data, triggerTypeInUse, manifest, platformInfo, platfor
                 });
             }
         }
+        if (!await current(ctx)) return;
         getWidgetFrameWindow().postMessage({
             type: 'rc-adapter-update-call-log-page',
             page: callPage,

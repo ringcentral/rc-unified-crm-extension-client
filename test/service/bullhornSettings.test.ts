@@ -36,7 +36,9 @@ afterEach(() => {
 });
 
 it('discovers public capabilities and resolves Bullhorn metadata without a field key', async () => {
-  const capabilities = { findContact: true, findContactWithName: true, createContact: true, extra: true };
+  await chrome.storage.local.remove('platform-info');
+  const capabilities = { findContact: true, findContactWithName: true, createContact: true, extra: true,
+    cacheCallNote: true, upsertCallDisposition: true };
   http.mockResolvedValueOnce(Response.json(capabilities));
   await getImplementedInterfaces({ platformName: 'bullhorn', manifest });
   expect(http).toHaveBeenCalledWith(origin + '/implementedInterfaces?platform=bullhorn', expect.objectContaining({ headers: {} }));

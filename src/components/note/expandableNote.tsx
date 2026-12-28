@@ -1,10 +1,11 @@
+import { callContext, current } from '../../service/bullhornCalls';
 import {
     RcDrawer,
     RcIconButton,
     RcTextarea
 } from '@ringcentral/juno';
 import { Note, Check } from '@ringcentral/juno-icon';
-import React, { type CSSProperties, useState, useEffect } from 'react';
+import React, { type CSSProperties, useState, useEffect, useRef } from 'react';
 import { cacheCallNote } from '../../core/log';
 import { getCachedLogPageData } from '../../lib/logUtil';
 import logPage from '../../components/logPage';
@@ -40,6 +41,64 @@ export default () => {
     const [isServerSideLoggingEnabled, setIsServerSideLoggingEnabled] = useState(false);
     const [note, setNote] = useState('');
     const [sessionId, setSessionId] = useState('');
+
+    const activeLookup = useRef(0);
+
+    async function openLogPage() {
+        const lookup = ++activeLookup.current;
+        const ctx = await callContext();
+        if (lookup !== activeLookup.current) return;
+        const owner = ctx.callSession ? { ownerId: crypto.randomUUID() } : {};
+        window.postMessage({ type: 'rc-log-modal-loading-on', ...owner }, '*');
+        try {
+            const cachedLogPageData: UnknownRecord = await getCachedLogPageData();
+            if (lookup !== activeLookup.current || !cachedLogPageData || (ctx.callSession && cachedLogPageData.id !== sessionId)) {
+                return;
+            }
+            const existingCalls = (await logCore.getLog({
+                ...ctx,
+                serverUrl: cachedLogPageData.manifest.serverUrl,
+                logType: 'Call',
+                sessionIds: sessionId,
+                requireDetails: !!ctx.callSession
+            })).callLogs;
+            if (!existingCalls || !await current(ctx) || lookup !== activeLookup.current || (ctx.callSession && !existingCalls.length)) {
+                return;
+            }
+            let logPageRender = null;
+            if (existingCalls.length > 0 && existingCalls.find((l: UnknownRecord) => l.sessionId == sessionId)?.matched) {
+                const logInfo = existingCalls[0].logData;
+                const loggedContactId = existingCalls[0].contact?.id ?? null;
+                logPageRender = logPage.getLogPageRender({
+                    id: sessionId,
+                    manifest: cachedLogPageData.manifest,
+                    logType: 'Call',
+                    triggerType: 'editLog',
+                    platformName: cachedLogPageData.platformName,
+                    direction: cachedLogPageData.direction,
+                    contactInfo: cachedLogPageData.contactInfo,
+                    logInfo,
+                    loggedContactId
+                });
+            }
+            else {
+                logPageRender = logPage.getLogPageRender(cachedLogPageData);
+            }
+            (document.querySelector("#rc-widget-adapter-frame") as HTMLIFrameElement).contentWindow.postMessage({
+                type: 'rc-adapter-update-call-log-page',
+                page: logPageRender,
+            }, '*');
+            (document.querySelector("#rc-widget-adapter-frame") as HTMLIFrameElement).contentWindow.postMessage({
+                type: 'rc-adapter-navigate-to',
+                path: `/log/call/${cachedLogPageData.id}`,
+            }, '*');
+            setIsDrawerOpen(false);
+        } finally {
+            if (lookup === activeLookup.current) {
+                window.postMessage({ type: 'rc-log-modal-loading-off', ...owner }, '*');
+            }
+        }
+    }
 
     async function onEvent(e: MessageEvent) {
         if (!e || !e.data || !e.data.type) {
@@ -95,43 +154,7 @@ export default () => {
                                 }
                                 // if not, open whole log form page
                                 else {
-                                    window.postMessage({ type: 'rc-log-modal-loading-on' }, '*');
-                                    const cachedLogPageData: UnknownRecord = await getCachedLogPageData();
-                                    const existingCalls = (await logCore.getLog({
-                                        serverUrl: cachedLogPageData.manifest.serverUrl,
-                                        logType: 'Call',
-                                        sessionIds: sessionId,
-                                        requireDetails: false
-                                    })).callLogs;
-                                    let logPageRender = null;
-                                    if (existingCalls.length > 0 && existingCalls.find((l: UnknownRecord) => l.sessionId == sessionId)?.matched) {
-                                        const logInfo = existingCalls[0].logData;
-                                        const loggedContactId = existingCalls[0].contact?.id ?? null;
-                                        logPageRender = logPage.getLogPageRender({
-                                            id: sessionId,
-                                            manifest: cachedLogPageData.manifest,
-                                            logType: 'Call',
-                                            triggerType: 'editLog',
-                                            platformName: cachedLogPageData.platformName,
-                                            direction: cachedLogPageData.direction,
-                                            contactInfo: cachedLogPageData.contactInfo,
-                                            logInfo,
-                                            loggedContactId
-                                        });
-                                    }
-                                    else {
-                                        logPageRender = logPage.getLogPageRender(cachedLogPageData);
-                                    }
-                                    (document.querySelector("#rc-widget-adapter-frame") as HTMLIFrameElement).contentWindow.postMessage({
-                                        type: 'rc-adapter-update-call-log-page',
-                                        page: logPageRender,
-                                    }, '*');
-                                    (document.querySelector("#rc-widget-adapter-frame") as HTMLIFrameElement).contentWindow.postMessage({
-                                        type: 'rc-adapter-navigate-to',
-                                        path: `/log/call/${cachedLogPageData.id}`,
-                                    }, '*');
-                                    window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
-                                    setIsDrawerOpen(false);
+                                    await openLogPage();
                                 }
                             }}
                         />

@@ -1,3 +1,4 @@
+import { callContext, current, type CallContext } from './bullhornCalls';
 import userCore from '../core/user';
 import logCore from '../core/log';
 import dispositionCore from '../core/disposition';
@@ -48,7 +49,7 @@ interface UnloggedCallsResponse {
   hasMore: boolean;
 }
 
-interface SyncCallDataOptions {
+interface SyncCallDataOptions extends CallContext {
   serverUrl: string;
   dataBody: {
     call: UnloggedCall & {
@@ -74,6 +75,7 @@ export async function retroAutoCallLog({
   platformName,
   platform,
 }: RetroAutoCallLogOptions): Promise<void> {
+  const ctx = await callContext();
   const { isAdmin } = await chrome.storage.local.get({ isAdmin: false }) as { isAdmin: boolean };
   const { userSettings } = await chrome.storage.local.get({ userSettings: {} }) as { userSettings: UnknownRecord };
   const { rcAdditionalSubmission } = await chrome.storage.local.get({ rcAdditionalSubmission: {} }) as { rcAdditionalSubmission: UnknownRecord };
@@ -91,6 +93,7 @@ export async function retroAutoCallLog({
     return;
   }
   for (const c of calls) {
+    if (!await current(ctx)) return;
     if (effectiveCount >= effectiveTotal) {
       break;
     }
@@ -98,7 +101,7 @@ export async function retroAutoCallLog({
       continue;
     }
     const contactPhoneNumber = c.direction === 'Inbound' ? c.from.phoneNumber : c.to.phoneNumber;
-    const { matched: callContactMatched, returnMessage: callLogContactMatchMessage, contactInfo: callMatchedContact } = await contactCore.getContact({ serverUrl: manifest.serverUrl, phoneNumber: contactPhoneNumber, platformName });
+    const { matched: callContactMatched, returnMessage: callLogContactMatchMessage, contactInfo: callMatchedContact } = await contactCore.getContact({ ...(ctx.callSession && { contactSession: ctx.callSession }), serverUrl: manifest.serverUrl, phoneNumber: contactPhoneNumber, platformName });
     void callLogContactMatchMessage;
     if (!callContactMatched) {
       continue;
@@ -115,16 +118,20 @@ export async function retroAutoCallLog({
       const callLogSubject = c.direction === 'Inbound' ?
         `Inbound Call from ${callMatchedContact[0]?.name ?? ''}` :
         `Outbound Call to ${callMatchedContact[0]?.name ?? ''}`;
-      const note = await logCore.getCachedNote({ sessionId: c.sessionId, telephonySessionId: c.telephonySessionId });
-      const exsitingLog = await logCore.getLog({
+      const note = await logCore.getCachedNote({ ...ctx, sessionId: c.sessionId, telephonySessionId: c.telephonySessionId });
+      const existingLog = await logCore.getLog({
+        ...ctx,
         serverUrl: manifest.serverUrl,
         logType: 'Call',
         sessionIds: c.sessionId,
         requireDetails: false,
       });
-      if (!!exsitingLog?.callLogs[0] && !exsitingLog.callLogs[0].matched) {
-        await logCore.addLog(
+      if (!await current(ctx)) return;
+      if (!existingLog?.callLogs?.length || existingLog.successful === false) continue;
+      if (existingLog.callLogs[0].matched === false) {
+        const saved = await logCore.addLog(
           {
+            ...ctx,
             serverUrl: manifest.serverUrl,
             logType: 'Call',
             logInfo: c,
@@ -139,16 +146,19 @@ export async function retroAutoCallLog({
             contactName: callMatchedContact[0]?.name,
             isShowNotification: false,
           });
+        if (!await current(ctx)) return;
+        if (ctx.callSession && !saved) continue;
         const { implementedInterfaces } = await chrome.storage.local.get({ implementedInterfaces: null }) as {
           implementedInterfaces: { upsertCallDisposition?: boolean } | null;
         };
         const supportDisposition = implementedInterfaces?.upsertCallDisposition;
         if (supportDisposition && !isObjectEmpty(autoSelectAdditionalSubmission) && !userCore.getOneTimeLogSetting(userSettings).value) {
           await dispositionCore.upsertDisposition({
+            ...ctx,
             serverUrl: manifest.serverUrl,
             logType: 'Call',
             sessionId: c.sessionId,
-            dispositions: { ...autoSelectAdditionalSubmission, note },
+            dispositions: { ...autoSelectAdditionalSubmission, ...(ctx.callSession && { copyToContactComments: false }), note },
             rcAdditionalSubmission,
           });
         }
@@ -159,12 +169,12 @@ export async function retroAutoCallLog({
         // force call log matcher check
         getWidgetFrameWindow().postMessage({
           type: 'rc-adapter-trigger-call-logger-match',
-          sessionIds: [exsitingLog.callLogs[0].sessionId],
+          sessionIds: [existingLog.callLogs[0].sessionId],
         }, '*');
       }
     }
   }
-  if (retroLoggedCount > 0) {
+  if (retroLoggedCount > 0 && await current(ctx)) {
     showNotification({ level: 'success', message: `Historical call syncing finished. ${retroLoggedCount} call(s) synced.`, ttl: 5000 });
   }
 }
@@ -187,20 +197,32 @@ export async function forceCallLogMatcherCheck(): Promise<void> {
 export async function syncCallData({
   serverUrl,
   dataBody,
-}: SyncCallDataOptions): Promise<void> {
+  callSession,
+}: SyncCallDataOptions): Promise<boolean | void> {
+  const ctx = await callContext({ callSession });
+  if (ctx.callSession) {
+    const { call, aiNote, transcript } = dataBody;
+    return logCore.updateLog({
+      serverUrl, logType: 'Call', ...ctx, call, aiNote, transcript,
+      sessionId: call.sessionId, telephonySessionId: call.telephonySessionId,
+      recordingLink: call.recording?.link, startTime: call.startTime, duration: call.duration,
+      result: call.result, direction: call.direction, from: call.from, to: call.to,
+    });
+  }
   const { rcAdditionalSubmission } = await chrome.storage.local.get({ rcAdditionalSubmission: {} }) as { rcAdditionalSubmission: UnknownRecord };
   const rcAccessToken = getRcAccessToken();
   const recordingLink = dataBody?.call?.recording?.link;
   const voicemailRecording = await resolveVoicemailRecording(dataBody.call);
 
   // Get the cached note for this call
-  const note = await logCore.getCachedNote({ sessionId: dataBody.call.sessionId, telephonySessionId: dataBody.call.telephonySessionId });
+  const note = await logCore.getCachedNote({ ...ctx, sessionId: dataBody.call.sessionId, telephonySessionId: dataBody.call.telephonySessionId });
 
   // case: with recording link ready, definitely recorded, update with link
   if (recordingLink) {
     console.log('call recording updating...');
     await logCore.updateLog(
       {
+        ...ctx,
         serverUrl,
         logType: 'Call',
         rcAdditionalSubmission,
@@ -224,6 +246,7 @@ export async function syncCallData({
   else {
     await logCore.updateLog(
       {
+        ...ctx,
         serverUrl,
         logType: 'Call',
         rcAdditionalSubmission,

@@ -120,6 +120,10 @@ function matchesBinding(binding: ContactSession, session: Session): boolean {
   return !!binding.id && binding.id === session?.id && binding.owner === session.owner && usableSession(session, binding.origin);
 }
 
+export async function disconnectedUif(binding: ContactSession): Promise<boolean> {
+  return binding.origin === await selectedUif() && binding.owner === owner() && !await read();
+}
+
 export async function contactSessionCurrent(binding: ContactSession, preferenceRead?: string): Promise<boolean> {
   return binding.origin === await selectedUif() && matchesBinding(binding, await read())
     && (!preferenceRead || (await storage.get('bullhornPreferenceRead')).bullhornPreferenceRead === preferenceRead);

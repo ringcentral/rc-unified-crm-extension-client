@@ -1,3 +1,5 @@
+import * as uif from '../helpers/bullhornCalls';
+import { seedStorage } from '../setup/storageHelpers';
 import React from 'react';
 import ReactDOM from 'react-dom';
 import { act, Simulate } from 'react-dom/test-utils';
@@ -95,6 +97,53 @@ describe('ExpandableNote', () => {
       container.remove();
       container = null;
     }
+  });
+
+  describe('Bullhorn detail loading', () => {
+    uif.setupCalls();
+
+    it.each(['stale match', 'failed read', 'same session', 'disconnect', 'replacement', 'replacement failed read'])('keeps loading scoped to its lookup on %s', async outcome => {
+      const { ExpandableNote, logCore, logUtil, logPage } = await loadComponent();
+      vi.mocked(logUtil.getCachedLogPageData).mockResolvedValue({ id: 's1', manifest: uif.manifest });
+      const pending = [];
+      vi.mocked(logCore.getLog).mockImplementation(() => new Promise(resolve => pending.push(resolve)));
+      const post = vi.spyOn(window, 'postMessage');
+      const overlap = outcome !== 'disconnect' && !outcome.startsWith('replacement');
+      const dismissals = () => post.mock.calls.filter(([data]) => data?.type === 'rc-log-modal-loading-off');
+      container = await renderIntoContainer(<ExpandableNote />);
+      await act(async () => {
+        window.dispatchEvent(new MessageEvent('message', { data: { type: 'rc-expandable-call-note-open', sessionId: 's1' } }));
+      });
+      const click = () => act(async () => { container.querySelector('button[data-symbol="Note"]').click(); });
+      await click();
+      if (outcome === 'disconnect') {
+        await chrome.storage.local.remove('bullhornUifSession');
+      } else {
+        if (outcome !== 'same session') {
+          seedStorage({ bullhornUifSession: { ...uif.session, id: 'B', token: 'second' } });
+        }
+        if (overlap) await click();
+      }
+      await act(async () => {
+        pending[0]({ callLogs: outcome.endsWith('failed read') ? [] : [{ sessionId: 's1', matched: true }] });
+      });
+      expect(logPage.getLogPageRender).not.toHaveBeenCalled();
+      expect(getWidgetPostMessages()).toEqual([]);
+      if (outcome.startsWith('replacement')) {
+        expect((await chrome.storage.local.get('bullhornUifSession')).bullhornUifSession).toEqual({ ...uif.session, id: 'B', token: 'second' });
+      }
+      if (overlap) {
+        expect(dismissals()).toHaveLength(0);
+        await act(async () => { pending[1]({ callLogs: [{ sessionId: 's1', matched: false }] }); });
+        expect(logPage.getLogPageRender).toHaveBeenCalledTimes(1);
+      }
+      const starts = post.mock.calls.filter(([data]) => data?.type === 'rc-log-modal-loading-on');
+      const ownerId = starts[starts.length - 1][0].ownerId;
+      expect(ownerId).toBeTruthy();
+      if (overlap) expect(ownerId).not.toBe(starts[0][0].ownerId);
+      expect(dismissals()).toEqual([[{ type: 'rc-log-modal-loading-off', ownerId }, '*']]);
+      post.mockRestore();
+    });
   });
 
   it('opens a simple note drawer when server-side logging is enabled and caches note changes', async () => {

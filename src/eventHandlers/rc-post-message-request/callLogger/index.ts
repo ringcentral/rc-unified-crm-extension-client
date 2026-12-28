@@ -1,3 +1,5 @@
+import { disconnectedUif } from '../../../service/bullhornAuth';
+import { callContext, current, type CallContext } from '../../../service/bullhornCalls';
 import { responseMessage, isObjectEmpty, showNotification } from '../../../lib/util';
 import logCore from '../../../core/log';
 import userCore from '../../../core/user';
@@ -16,7 +18,7 @@ import createLogHandler from './createLog';
 
 type UnknownRecord = Record<string, any>;
 
-type EventOptions = {
+type EventOptions = CallContext & {
     data: UnknownRecord;
     manifest: UnknownRecord;
     platformInfo?: UnknownRecord;
@@ -83,9 +85,10 @@ async function recoverProvisionalCall(options: EventOptions): Promise<void> {
     }
 }
 
-async function openTemporaryNotePage(sessionId: string): Promise<void> {
+async function openTemporaryNotePage(sessionId: string, ctx: CallContext): Promise<void> {
     showNotification({ level: 'warning', message: 'Call data is not yet ready. Please input your custom note while it is preparing data.', ttl: 3000 });
-    const cachedNote = await logCore.getCachedNote({ sessionId });
+    const cachedNote = await logCore.getCachedNote({ ...ctx, sessionId });
+    if (!await current(ctx)) return;
     const page = tempLogNotePage.getTempLogNotePageRender({ sessionId, cachedNote });
     getWidgetFrameWindow().postMessage({ type: 'rc-adapter-register-customized-page', page }, '*');
     getWidgetFrameWindow().postMessage({ type: 'rc-adapter-navigate-to', path: `/customized/${page.id}` }, '*');
@@ -93,6 +96,7 @@ async function openTemporaryNotePage(sessionId: string): Promise<void> {
 
 async function onEvent(options: EventOptions) {
     const { manifest, platformInfo, platformName, platform } = options;
+    const ctx = await callContext(options);
     let { data } = options;
     const respond = (response: UnknownRecord) => {
         if (data.requestId !== undefined) responseMessage(data.requestId, response);
@@ -154,7 +158,7 @@ async function onEvent(options: EventOptions) {
     if (hasProvisionalCallSessionId(data.body.call) && ['presenceUpdate', 'callLogSync'].includes(data.body.triggerType)) {
         respond({ data: 'ok' });
         if (data.body.triggerType === 'callLogSync' || ['Disconnected', 'CallConnected'].includes(data.body.call.result)) {
-            void recoverProvisionalCall(options).catch(error => console.error('Failed to recover final RingEX call', error));
+            void recoverProvisionalCall({ ...options, ...ctx }).catch(error => console.error('Failed to recover final RingEX call', error));
         }
         return;
     }
@@ -215,7 +219,7 @@ async function onEvent(options: EventOptions) {
             ? readiness.autoReady || isCallDataComplete(data.body.call)
             : readiness.autoReady;
         if (!readyForCurrentRequest) {
-            if (data.body.redirect) await openTemporaryNotePage(data.body.call.sessionId);
+            if (data.body.redirect) await openTemporaryNotePage(data.body.call.sessionId, ctx);
             respond({ data: 'ok' });
             return;
         }
@@ -239,17 +243,32 @@ async function onEvent(options: EventOptions) {
         (data.body.call.from.phoneNumber ?? data.body.call.from.extensionNumber) :
         (data.body.call.to.phoneNumber ?? data.body.call.to.extensionNumber);
 
+    const finishDisconnected = async () => {
+        if (ctx.callSession && await disconnectedUif(ctx.callSession)) {
+            respond({ data: 'ok' });
+            if (data.body.redirect) window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
+        }
+    };
+
     // If user click, show loading animation
     if (data.body.redirect) {
         window.postMessage({ type: 'rc-log-modal-loading-on' }, '*');
     }
 
-    let { callLogs: existingCalls } = await logCore.getLog({
+    let { successful, callLogs: existingCalls } = await logCore.getLog({ ...ctx,
         serverUrl: manifest.serverUrl,
         logType: 'Call',
         sessionIds: data.body.call.sessionId,
         requireDetails: false
-    }) as { callLogs?: UnknownRecord[] };
+    }) as { successful?: boolean; callLogs?: UnknownRecord[] };
+    if (!await current(ctx)) return finishDisconnected();
+    if (ctx.callSession && (!successful || !existingCalls?.length
+        || (data.body.triggerType === 'viewLog' && !existingCalls[0].matched)
+        || (data.body.triggerType === 'logForm' && data.body.formData.triggerType === 'createLog' && existingCalls[0].matched))) {
+        respond({ data: 'ok' });
+        window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
+        return;
+    }
 
     let triggerTypeInUse = data.body.triggerType;
     // Translate: If no existing call log, create condition here to navigate to auto log
@@ -282,34 +301,36 @@ async function onEvent(options: EventOptions) {
     switch (triggerTypeInUse) {
         // Case 1: User manual log via form
         case 'logForm':
-            await logFormHandler.onEvent({ data, manifest, platformInfo, platformName, platform, contactPhoneNumber });
+            await logFormHandler.onEvent({ ...ctx, data, manifest, platformInfo, platformName, platform, contactPhoneNumber });
             break;
         // Case 2: call log sync
         case 'callLogSync':
-            await (callLogSyncHandler as UnknownRecord).onEvent({ data, manifest, platformInfo, platformName, platform, existingCalls });
+            await (callLogSyncHandler as UnknownRecord).onEvent({ ...ctx, data, manifest, platformInfo, platformName, platform, existingCalls });
             break;
         // Case 3: view log page
         case 'viewLog':
-            await viewLogHandler.onEvent({ data, manifest, platformInfo, platformName, platform, existingCalls, contactPhoneNumber, userSettings });
+            await viewLogHandler.onEvent({ ...ctx, data, manifest, platformInfo, platformName, platform, existingCalls, contactPhoneNumber, userSettings });
             break;
         // Case 4&5: open create&edit form (both share the same form)
         case 'editLog':
-            existingCalls = (await logCore.getLog({
+            existingCalls = (await logCore.getLog({ ...ctx,
                 serverUrl: manifest.serverUrl,
                 logType: 'Call',
                 sessionIds: data.body.call.sessionId,
                 requireDetails: true
             }) as { callLogs?: UnknownRecord[] }).callLogs;
-            await createLogHandler.onEvent({ data, triggerTypeInUse, manifest, platformInfo, platformName, platform, contactPhoneNumber, userSettings, existingCalls, isAutoLog, isCallAutoPopup, isExtensionNumber });
+            if (!await current(ctx) || (ctx.callSession && !existingCalls?.[0]?.matched)) break;
+            await createLogHandler.onEvent({ ...ctx, data, triggerTypeInUse, manifest, platformInfo, platformName, platform, contactPhoneNumber, userSettings, existingCalls, isAutoLog, isCallAutoPopup, isExtensionNumber });
             break;
         case 'createLog':
             if (hasProvisionalCallSessionId(data.body.call)) {
-                if (data.body.redirect) await openTemporaryNotePage(data.body.call.sessionId);
+                if (data.body.redirect) await openTemporaryNotePage(data.body.call.sessionId, ctx);
                 break;
             }
-            await createLogHandler.onEvent({ data, triggerTypeInUse, manifest, platformInfo, platformName, platform, contactPhoneNumber, userSettings, existingCalls, isAutoLog, isCallAutoPopup, isExtensionNumber });
+            await createLogHandler.onEvent({ ...ctx, data, triggerTypeInUse, manifest, platformInfo, platformName, platform, contactPhoneNumber, userSettings, existingCalls, isAutoLog, isCallAutoPopup, isExtensionNumber });
             break;
     }
+    if (!await current(ctx)) return finishDisconnected();
     respond({ data: 'ok' });
     window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
 }

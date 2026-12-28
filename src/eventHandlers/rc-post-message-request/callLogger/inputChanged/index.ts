@@ -1,3 +1,4 @@
+import { callContext, current } from '../../../../service/bullhornCalls';
 import logCore from '../../../../core/log';
 import logPage from '../../../../components/logPage';
 import contactSearch from '../../../../core/customContactSearch';
@@ -20,10 +21,13 @@ function getWidgetFrameWindow(): Window {
 export async function onEvent({ data, manifest, platformInfo, platformName, platform }: EventOptions): Promise<void> {
   void platformInfo;
   void platform;
+  const ctx = await callContext();
   await logCore.cacheCallNote({
+    ...ctx,
     sessionId: data.body.call.sessionId,
     note: data.body.formData.note ?? '',
   });
+  if (!await current(ctx)) return;
   const page = logPage.getUpdatedLogPageRender({ manifest, platformName, logType: 'Call', updateData: data.body });
   getWidgetFrameWindow().postMessage({
     type: 'rc-adapter-update-call-log-page',

@@ -1,3 +1,4 @@
+import * as uif from '../helpers/bullhornCalls';
 import userCore from '../../src/core/user.ts';
 import logCore from '../../src/core/log.ts';
 import dispositionCore from '../../src/core/disposition.ts';
@@ -394,5 +395,35 @@ describe('logService', () => {
     expect(logCore.updateLog).toHaveBeenCalledWith(expect.not.objectContaining({
       recordingLink: expect.anything(),
     }));
+  });
+});
+
+describe('Bullhorn UIF sync', () => {
+  uif.setupCalls();
+
+  it('enriches the saved call without overwriting manual text or generating download credentials', async () => {
+    const service = await loadLogService();
+    const call = { sessionId: 's1', telephonySessionId: 't1', duration: 180, recording: { link: 'media', contentUri: 'uri' } };
+    await service.syncCallData({ serverUrl: uif.manifest.serverUrl, dataBody: { call } });
+    expect(logCore.updateLog).toHaveBeenCalledWith(expect.objectContaining({
+      callSession: { owner: '123', id: 'A', origin: uif.origin }, sessionId: 's1', recordingLink: 'media', duration: 180,
+    }));
+    expect(logCore.getCachedNote).not.toHaveBeenCalled();
+    expect(getRcAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('does not count or disposition a rejected retro create', async () => {
+    const service = await loadLogService();
+    vi.mocked(RCAdapter.getUnloggedCalls!).mockResolvedValueOnce({ calls: [
+      { sessionId: 's1', direction: 'Inbound', from: { phoneNumber: '1234567890' } },
+    ], hasMore: false });
+    vi.mocked(contactCore.getContact).mockResolvedValueOnce({ matched: true, contactInfo: [{ id: 701 }] });
+    vi.mocked(logUtil.getLogConflictInfo).mockResolvedValueOnce({ hasConflict: false, autoSelectAdditionalSubmission: { noteActions: 'Call' } });
+    vi.mocked(logCore.getLog).mockResolvedValueOnce({ successful: true, callLogs: [{ sessionId: 's1', matched: false }] });
+    vi.mocked(logCore.addLog).mockResolvedValueOnce(false);
+    await service.retroAutoCallLog({ manifest: uif.manifest, platformName: 'bullhorn', platform: uif.platform });
+    expect(logCore.addLog).toHaveBeenCalledTimes(1);
+    expect(dispositionCore.upsertDisposition).not.toHaveBeenCalled();
+    expect(showNotification).not.toHaveBeenCalled();
   });
 });

@@ -7,6 +7,7 @@ import { getPlatformInfo } from '../../src/service/platformService.ts';
 import { cacheLogPageData, logPageFormDataDefaulting } from '../../src/lib/logUtil.ts';
 import { responseMessage } from '../../src/lib/util.ts';
 import { loadModule } from '../helpers/loadModule';
+import { manifest as bullhornManifest, session } from '../helpers/bullhornCalls';
 import { getWidgetPostMessages } from '../setup/widgetFrameMock';
 import { readStorage, seedStorage } from '../setup/storageHelpers';
 
@@ -54,6 +55,7 @@ vi.mock('../../src/lib/logUtil.ts', () => ({
 
 vi.mock('../../src/lib/util.ts', () => ({
   responseMessage: vi.fn(),
+  showNotification: vi.fn(),
 }));
 
 async function loadActiveCallHandler() {
@@ -98,6 +100,76 @@ describe('rc-active-call-notify event handler', () => {
       defaulted: true,
     }));
     vi.mocked(responseMessage).mockReset();
+  });
+
+  describe('RingCentral lifecycle with Bullhorn selected', () => {
+    const http = vi.fn<typeof fetch>();
+    const event = (telephonyStatus: string) => ({
+      popupContext: {},
+      data: { call: { telephonyStatus, terminationType: 'final', direction: 'Inbound',
+        sessionId: 's1', telephonySessionId: 't1', from: { phoneNumber: '+16505550200' } } },
+    });
+
+    beforeEach(() => {
+      vi.stubEnv('BULLHORN_UIF_ORIGIN', session.origin);
+      vi.stubGlobal('navigator', { locks: { request: (_, run) => run() } });
+      vi.stubGlobal('fetch', http.mockReset());
+      localStorage.setItem('sdk-rc-widgetplatform', JSON.stringify({ owner_id: session.owner }));
+      seedStorage({ 'platform-info': { platformName: 'bullhorn' }, bullhornUifSession: session,
+        implementedInterfaces: { cacheCallNote: true }, userSettings: {} });
+      vi.mocked(getManifest).mockResolvedValue(bullhornManifest);
+      vi.mocked(getPlatformInfo).mockResolvedValue({ platformName: 'bullhorn' });
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    });
+
+    it('rings and resolves on answer without a connected CRM or a contact pop', async () => {
+      await chrome.storage.local.remove('bullhornUifSession');
+      const handler = await loadActiveCallHandler();
+      await handler.onEvent(event('Ringing'));
+      expect(readStorage().hasOngoingCall).toBe(true);
+      expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'incomingCallRinging', callId: 't1', phoneNumber: '+16505550200', callerName: undefined,
+      }));
+      vi.mocked(userCore.getIncomingCallPop).mockReturnValue(setting('onAnswer'));
+      await handler.onEvent(event('CallConnected'));
+      expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'incomingCallResolved', callId: 't1' }));
+      expect(contactCore.getContact).not.toHaveBeenCalled();
+      expect(contactCore.openContactPage).not.toHaveBeenCalled();
+      expect(cacheLogPageData).not.toHaveBeenCalled();
+    });
+
+    it('clears a pending alert and closes notes after disconnect before hangup', async () => {
+      const handler = await loadActiveCallHandler();
+      const post = vi.spyOn(window, 'postMessage');
+      await handler.onEvent(event('Ringing'));
+      expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'incomingCallRinging', callId: 't1' }));
+      await chrome.storage.local.remove('bullhornUifSession');
+      await handler.onEvent(event('NoCall'));
+      expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'incomingCallResolved', callId: 't1' }));
+      expect(post).toHaveBeenCalledWith({ type: 'rc-expandable-call-note-terminate' }, '*');
+      expect(readStorage()['call-log-data-ready-s1']).toBeDefined();
+      expect(logCore.uploadCacheNote).not.toHaveBeenCalled();
+      expect(getWidgetPostMessages()).toEqual([]);
+    });
+
+    it('records readiness without opening or matching a log when cache rejects the JWT', async () => {
+      const handler = await loadActiveCallHandler();
+      const { draftKey } = await import('../../src/service/bullhornCalls');
+      const realLog = await vi.importActual<typeof import('../../src/core/log')>('../../src/core/log');
+      vi.mocked(logCore.uploadCacheNote).mockImplementationOnce(realLog.uploadCacheNote);
+      seedStorage({ [draftKey({ callSession: session }, 't1')]: 'draft' });
+      http.mockResolvedValueOnce(new Response('Invalid JWT token', { status: 400 }));
+      await handler.onEvent(event('NoCall'));
+      expect(http).toHaveBeenCalledWith(session.origin + '/callLog/cacheNote', expect.objectContaining({ method: 'POST' }));
+      expect(readStorage().bullhornUifSession).toBeUndefined();
+      expect(readStorage()['call-log-data-ready-s1']).toBeDefined();
+      expect(logCore.getCachedNote).not.toHaveBeenCalled();
+      expect(getWidgetPostMessages().map(entry => entry.message.type)).toEqual(['rc-adapter-update-authorization-status']);
+    });
   });
 
   const placeholder = { id: 'createNewContact', isNewContact: true, name: 'Create new contact...' };
@@ -164,6 +236,18 @@ describe('rc-active-call-notify event handler', () => {
       multiContactMatchBehavior: 'prompt',
       fromCallPop: true,
     });
+  });
+
+  it('finishes final call processing when draft upload fails', async () => {
+    seedStorage({ implementedInterfaces: { cacheCallNote: true } });
+    vi.mocked(logCore.uploadCacheNote).mockRejectedValueOnce(new Error('offline'));
+    const handler = await loadActiveCallHandler();
+    await handler.onEvent({ popupContext: {}, data: { requestId: 'final', call: {
+      telephonyStatus: 'NoCall', terminationType: 'final', direction: 'Inbound', sessionId: 's1',
+      from: { phoneNumber: '+16505550200' }, to: { phoneNumber: '+18005550100' },
+    } } });
+    expect(logCore.uploadCacheNote).toHaveBeenCalledTimes(1);
+    expect(getWidgetPostMessages()).toContainEqual({ message: { type: 'rc-adapter-trigger-call-logger-match', sessionIds: ['s1'] }, targetOrigin: '*' });
   });
 
   it('builds and navigates to a call log page when a final inbound call ends', async () => {

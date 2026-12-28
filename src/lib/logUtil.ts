@@ -1,3 +1,4 @@
+import { callContext, callKey, current } from '../service/bullhornCalls';
 import userCore from '../core/user';
 import logService from '../service/logService';
 import { CONSTANTS } from '../misc/constant';
@@ -416,41 +417,49 @@ async function getLogConflictInfo({
     return { hasConflict, autoSelectAdditionalSubmission, conflictType }
 }
 async function addPendingRecordingSessionId({ sessionId }: UnknownRecord): Promise<void> {
-    const { pendingRecordings } = await chrome.storage.local.get({ pendingRecordings: [] }) as UnknownRecord;
+    const ctx = await callContext();
+    const key = callKey(ctx, 'pendingRecordings');
+    const pendingRecordings = (await chrome.storage.local.get(key))[key] as string[] ?? [];
     if (!pendingRecordings.includes(sessionId)) {
         pendingRecordings.push(sessionId);
     }
-    await chrome.storage.local.set({ pendingRecordings });
+    await chrome.storage.local.set({ [key]: pendingRecordings });
 }
 
 async function triggerPendingRecordingCheck({ serverUrl }: UnknownRecord): Promise<void> {
-    let { pendingRecordings } = await chrome.storage.local.get({ pendingRecordings: [] }) as UnknownRecord;
+    const ctx = await callContext();
+    const key = callKey(ctx, 'pendingRecordings');
+    let pendingRecordings = (await chrome.storage.local.get(key))[key] as string[] ?? [];
     const removedPendingRecordings: unknown[] = [];
     if (pendingRecordings.length > 0) {
         for (const sessionId of pendingRecordings) {
             const callLog = await RCAdapter.getCallLog({ sessionId }) as UnknownRecord | null;
             if (callLog) {
-                await logService.syncCallData({
+                if (!await current(ctx)) return;
+                const saved = await logService.syncCallData({
+                    ...ctx,
                     serverUrl,
-                    dataBody: callLog as any
+                    dataBody: ctx.callSession && !callLog.call ? { call: callLog } as any : callLog as any
                 });
-                removedPendingRecordings.push(sessionId);
+                if (!ctx.callSession || saved) removedPendingRecordings.push(sessionId);
             }
         }
         pendingRecordings = pendingRecordings.filter(sessionId => !removedPendingRecordings.includes(sessionId));
-        await chrome.storage.local.set({ pendingRecordings });
+        await chrome.storage.local.set({ [key]: pendingRecordings });
     }
 }
 
-async function removePendingRecordingSessionId({ sessionId }: UnknownRecord): Promise<void> {
-    let { pendingRecordings } = await chrome.storage.local.get({ pendingRecordings: [] }) as UnknownRecord;
+async function removePendingRecordingSessionId({ sessionId, callSession }: UnknownRecord): Promise<void> {
+    const ctx = await callContext({ callSession });
+    const key = callKey(ctx, 'pendingRecordings');
+    let pendingRecordings = (await chrome.storage.local.get(key))[key] as string[] ?? [];
     if (pendingRecordings.includes(sessionId)) {
-        pendingRecordings = pendingRecordings.filter(sessionId => sessionId !== sessionId);
+        pendingRecordings = ctx.callSession ? pendingRecordings.filter(id => id !== sessionId) : [];
     }
-    await chrome.storage.local.set({ pendingRecordings });
+    await chrome.storage.local.set({ [key]: pendingRecordings });
 }
 
-async function cacheLogPageData({ id, manifest, logType, triggerType, platformName, direction, contactInfo, logInfo, loggedContactId }: UnknownRecord): Promise<void> {
+async function cacheLogPageData({ callSession, id, manifest, logType, triggerType, platformName, direction, contactInfo, logInfo, loggedContactId }: UnknownRecord): Promise<void> {
     if(!manifest)
     {
         // eslint-disable-next-line no-param-reassign
@@ -473,12 +482,15 @@ async function cacheLogPageData({ id, manifest, logType, triggerType, platformNa
         logInfo,
         loggedContactId
     }
-    await chrome.storage.local.set({ cacheLogPageData });
+    const key = callKey({ callSession }, 'cacheLogPageData');
+    await chrome.storage.local.set({ [key]: cacheLogPageData });
 }
 
 async function getCachedLogPageData(): Promise<UnknownRecord | null> {
-    const { cacheLogPageData } = await chrome.storage.local.get({ cacheLogPageData: null }) as UnknownRecord;
-    return cacheLogPageData;
+    const ctx = await callContext();
+    const key = callKey(ctx, 'cacheLogPageData');
+    const cached = await chrome.storage.local.get(key) as UnknownRecord;
+    return await current(ctx) ? cached[key] ?? null : null;
 }
 
 export {

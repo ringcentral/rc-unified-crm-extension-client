@@ -1,3 +1,4 @@
+import { callContext, current } from '../service/bullhornCalls';
 import userCore from '../core/user';
 import contactCore from '../core/contact';
 import { getManifest } from '../service/manifestService';
@@ -20,6 +21,7 @@ function getWidgetFrameWindow(): Window {
 }
 
 export async function onEvent({ data, popupContext }: EventOptions): Promise<void> {
+  const ctx = await callContext();
   const manifest = await getManifest() as UnknownRecord;
   const platformInfo = await getPlatformInfo();
   if (!platformInfo) {
@@ -46,10 +48,13 @@ export async function onEvent({ data, popupContext }: EventOptions): Promise<voi
   const contactPhoneNumber = data.call.direction === 'Inbound' ?
     (data.call.from.phoneNumber ?? data.call.from.extensionNumber) :
     (data.call.to.phoneNumber ?? data.call.to.extensionNumber);
-  const { matched: callContactMatched, returnMessage: callLogContactMatchMessage, contactInfo } = await contactCore.getContact({ serverUrl: manifest.serverUrl, phoneNumber: contactPhoneNumber, platformName, isExtensionNumber });
-  void callContactMatched;
-  void callLogContactMatchMessage;
-  const callMatchedContact = contactInfo ?? [];
+  // A disconnected CRM cannot supply caller details, but RC still owns the call lifecycle.
+  const contact = await current(ctx) ? await contactCore.getContact({
+    ...(ctx.callSession && { contactSession: ctx.callSession }),
+    serverUrl: manifest.serverUrl, phoneNumber: contactPhoneNumber, platformName, isExtensionNumber,
+  }).catch(() => undefined) : undefined;
+  const crmAvailable = await current(ctx);
+  const callMatchedContact = crmAvailable ? contact?.contactInfo ?? [] : [];
   const inbound = data.call.direction === 'Inbound';
   const bullhornCaller = inbound && platformName === 'bullhorn';
   const candidates = bullhornCaller
@@ -78,7 +83,7 @@ export async function onEvent({ data, popupContext }: EventOptions): Promise<voi
           chrome.runtime.sendMessage({
             type: 'openPopupWindow',
           });
-          if (userCore.getIncomingCallPop(userSettings).value === 'onAnswer') {
+          if (crmAvailable && userCore.getIncomingCallPop(userSettings).value === 'onAnswer') {
             if (popupContext.transferOnHold === data.call.telephonySessionId) {
               // eslint-disable-next-line no-param-reassign
               popupContext.transferOnHold = '';
@@ -90,7 +95,8 @@ export async function onEvent({ data, popupContext }: EventOptions): Promise<voi
         case 'Outbound':
           break;
       }
-      await cacheLogPageData({
+      if (!crmAvailable || !await current(ctx)) return;
+      await cacheLogPageData({ ...ctx,
         id: data.call.sessionId,
         manifest,
         logType: 'Call',
@@ -113,11 +119,27 @@ export async function onEvent({ data, popupContext }: EventOptions): Promise<voi
           });
         }
         window.postMessage({ type: 'rc-expandable-call-note-terminate' }, '*');
+        const readinessKey = `call-log-data-ready-${data.call.sessionId}`;
+        const existingReadiness = await chrome.storage.local.get(readinessKey) as UnknownRecord;
+        const readiness = resolveCallLogReadiness({
+          call: data.call,
+          previousState: existingReadiness[readinessKey],
+          explicitlyFinal: false,
+          existingAutoDataReady: false,
+        });
+        await chrome.storage.local.set({ [readinessKey]: readiness });
+        if (!crmAvailable || !await current(ctx)) return;
         const { implementedInterfaces } = await chrome.storage.local.get({ implementedInterfaces: null }) as {
           implementedInterfaces: UnknownRecord | null;
         };
         if (implementedInterfaces?.cacheCallNote) {
-          await logCore.uploadCacheNote({ serverUrl: manifest.serverUrl, sessionId: data.call.sessionId });
+          try {
+            await logCore.uploadCacheNote({ ...ctx, serverUrl: manifest.serverUrl, sessionId: data.call.sessionId,
+              ...(ctx.callSession && { telephonySessionId: data.call.telephonySessionId }) });
+          } catch {
+            // Draft caching is best effort. Finish readiness and widget updates.
+          }
+          if (!await current(ctx)) return;
         }
         const callAutoPopup = userCore.getCallPopSetting(userSettings).value;
         if (callAutoPopup) {
@@ -126,12 +148,13 @@ export async function onEvent({ data, popupContext }: EventOptions): Promise<voi
             return;
           }
 
-          const note = await logCore.getCachedNote({ sessionId: data.call.sessionId });
+          const note = await logCore.getCachedNote({ ...ctx, sessionId: data.call.sessionId,
+            ...(ctx.callSession && { telephonySessionId: data.call.telephonySessionId }) });
           const logInfo = {
             note,
             subject: callLogSubject,
           };
-          await cacheLogPageData({
+          await cacheLogPageData({ ...ctx,
             id: data.call.sessionId,
             manifest,
             logType: 'Call',
@@ -162,6 +185,7 @@ export async function onEvent({ data, popupContext }: EventOptions): Promise<voi
               logType: 'callLog',
             });
           }
+          if (!await current(ctx)) return;
           getWidgetFrameWindow().postMessage({
             type: 'rc-adapter-update-call-log-page',
             page: callPage,
@@ -174,15 +198,7 @@ export async function onEvent({ data, popupContext }: EventOptions): Promise<voi
           }, '*');
         }
 
-        const readinessKey = `call-log-data-ready-${data.call.sessionId}`;
-        const existingReadiness = await chrome.storage.local.get(readinessKey) as UnknownRecord;
-        const readiness = resolveCallLogReadiness({
-          call: data.call,
-          previousState: existingReadiness[readinessKey],
-          explicitlyFinal: false,
-          existingAutoDataReady: false,
-        });
-        await chrome.storage.local.set({ [readinessKey]: readiness });
+        if (!await current(ctx)) return;
         getWidgetFrameWindow().postMessage({
           type: 'rc-adapter-trigger-call-logger-match',
           sessionIds: [data.call.sessionId],
@@ -197,12 +213,12 @@ export async function onEvent({ data, popupContext }: EventOptions): Promise<voi
             type: 'incomingCallRinging',
             ...incomingCallMessagePayload,
           });
-          if (userCore.getIncomingCallPop(userSettings).value === 'onFirstRing') {
+          if (crmAvailable && await current(ctx) && userCore.getIncomingCallPop(userSettings).value === 'onFirstRing') {
             await contactCore.openContactPage({ manifest, platformName, phoneNumber: data.call.from.phoneNumber, multiContactMatchBehavior: userCore.getCallPopMultiMatchBehavior(userSettings).value, fromCallPop: true });
           }
           break;
         case 'Outbound':
-          if (userCore.getOutgoingCallPop(userSettings).value === 'onFirstRing') {
+          if (crmAvailable && await current(ctx) && userCore.getOutgoingCallPop(userSettings).value === 'onFirstRing') {
             await contactCore.openContactPage({ manifest, platformName, phoneNumber: data.call.to.phoneNumber, multiContactMatchBehavior: userCore.getCallPopMultiMatchBehavior(userSettings).value, fromCallPop: true });
           }
           break;

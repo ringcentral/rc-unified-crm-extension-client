@@ -1,3 +1,4 @@
+import * as uif from '../helpers/bullhornCalls';
 import { withReplacedBullhornSession } from '../helpers/replacedBullhornSession';
 import axios from 'axios';
 import { loadModule } from '../helpers/loadModule';
@@ -84,6 +85,7 @@ const context = {
 async function loadCallLoggerIndex() {
   vi.resetModules();
   const util = {
+    getRcCallLogIdentity: vi.fn(async () => ({})),
     responseMessage: vi.fn(),
     isObjectEmpty: vi.fn((obj) => Object.keys(obj || {}).length === 0),
     showNotification: vi.fn(),
@@ -2004,6 +2006,80 @@ describe('callLogger logForm', () => {
 
     expect(logCore.updateLog).toHaveBeenCalledWith(expect.objectContaining({
       activityCompletionReady: false,
+    }));
+  });
+});
+
+describe('Bullhorn UIF call widget', () => {
+  const http = uif.setupCalls();
+  const selected = { manifest: uif.manifest, platformName: 'bullhorn', platform: uif.platform };
+
+  it('aborts a legacy form when the backend switches to UIF during GET', async () => {
+    const { callLogger, handlers, logCore } = await loadCallLoggerIndex();
+    seedStorage({ 'platform-info': context.platformInfo });
+    logCore.getLog.mockImplementationOnce(async () => {
+      seedStorage({ 'platform-info': { platformName: 'bullhorn' } });
+      return { callLogs: [] };
+    });
+    await callLogger.onEvent({ ...context, data: eventFor({ triggerType: 'logForm',
+      formData: { triggerType: 'createLog', contact: '701', note: 'legacy' } }) });
+    expect(logCore.getLog).toHaveBeenCalledWith(expect.objectContaining({ callSession: null }));
+    expect(handlers.logForm.onEvent).not.toHaveBeenCalled();
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it.each(['CRM_SESSION_INVALID', 'CRM_SESSION_REVOKED'])('finishes redirected requests on %s', async errorCode => {
+    const { callLogger, handlers, logCore, util } = await loadCallLoggerIndex();
+    const { readCalls, editCall } = await import('../../src/service/bullhornCalls');
+    const post = vi.spyOn(window, 'postMessage');
+    const write = errorCode === 'CRM_SESSION_REVOKED';
+    if (write) http.mockResolvedValueOnce(Response.json({ successful: true, logs: [{ sessionId: 'session-1', matched: true, logId: 801 }] }));
+    http.mockResolvedValueOnce(Response.json({ successful: false, errorCode }, { status: write ? 401 : 200 }));
+    logCore.getLog.mockImplementationOnce(() => readCalls(uif.session, 'session-1', false));
+    handlers.logForm.onEvent.mockImplementationOnce(() => editCall(uif.session, { sessionId: 'session-1', note: 'edit' }));
+    await callLogger.onEvent({ ...selected, data: eventFor({ redirect: true, triggerType: 'logForm', formData: { triggerType: 'editLog' } }) });
+    expect(http.mock.calls.map(([, init]) => init.method)).toEqual(write ? ['GET', 'PATCH'] : ['GET']);
+    expect(await chrome.storage.local.get('bullhornUifSession')).toEqual({});
+    expect(util.responseMessage).toHaveBeenCalledExactlyOnceWith('request-1', { data: 'ok' });
+    expect(post).toHaveBeenCalledWith({ type: 'rc-log-modal-loading-on' }, '*');
+    expect(post).toHaveBeenCalledWith({ type: 'rc-log-modal-loading-off' }, '*');
+    post.mockRestore();
+  });
+
+  it('leaves the replacement widget alone when a lookup completes late', async () => {
+    const { callLogger, logCore, util } = await loadCallLoggerIndex();
+    const post = vi.spyOn(window, 'postMessage');
+    logCore.getLog.mockImplementationOnce(async () => {
+      seedStorage({ bullhornUifSession: { ...uif.session, id: 'replacement' } });
+      return { callLogs: [] };
+    });
+    await callLogger.onEvent({ ...selected, data: eventFor({ redirect: true }) });
+    expect(util.responseMessage).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalledWith({ type: 'rc-log-modal-loading-off' }, '*');
+    post.mockRestore();
+  });
+
+  it('stops automatic creation on lookup failure', async () => {
+    const { callLogger, handlers, logCore } = await loadCallLoggerIndex();
+    seedStorage({ userSettings: { autoLogCall: { value: true } } });
+    logCore.getLog.mockResolvedValueOnce({ callLogs: [] });
+    await callLogger.onEvent({ ...selected, data: eventFor({ triggerType: 'callLogSync' }) });
+    expect(logCore.getLog).toHaveBeenCalled();
+    expect(handlers.createLog.onEvent).not.toHaveBeenCalled();
+    expect(handlers.callLogSync.onEvent).not.toHaveBeenCalled();
+  });
+
+  it('gates follow-up on a confirmed write and copies comments only on create', async () => {
+    const { logForm, logCore, dispositionCore } = await loadLogForm();
+    const data = eventFor({ formData: { triggerType: 'createLog', contact: '701', contactType: 'Contact',
+      noteActions: 'Call', copyToContactComments: true, note: 'test' } });
+    logCore.addLog.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await logForm.onEvent({ ...selected, data });
+    expect(dispositionCore.upsertDisposition).not.toHaveBeenCalled();
+    await logForm.onEvent({ ...selected, data });
+    expect(logCore.addLog).toHaveBeenCalledWith(expect.objectContaining({ additionalSubmission: { noteActions: 'Call', copyToContactComments: true } }));
+    expect(dispositionCore.upsertDisposition).toHaveBeenCalledWith(expect.objectContaining({
+      dispositions: { noteActions: 'Call', copyToContactComments: false, note: 'test' },
     }));
   });
 });

@@ -1,3 +1,4 @@
+import { callContext, current, type CallContext } from '../../../service/bullhornCalls';
 import { createdContact } from '../contactCreation';
 import { logContactId } from '../../../lib/contactIdentity';
 import contactCore from '../../../core/contact';
@@ -13,7 +14,7 @@ import { t } from '../../../i18n';
 
 type UnknownRecord = Record<string, any>;
 
-type EventOptions = {
+type EventOptions = CallContext & {
     data: UnknownRecord;
     manifest: UnknownRecord;
     platformInfo?: UnknownRecord;
@@ -26,7 +27,9 @@ function getWidgetFrameWindow(): Window {
     return document.querySelector<HTMLIFrameElement>('#rc-widget-adapter-frame')!.contentWindow!;
 }
 
-async function onEvent({ data, manifest, platformInfo, platformName, platform, contactPhoneNumber }: EventOptions) {
+async function onEvent({ callSession, data, manifest, platformInfo, platformName, platform, contactPhoneNumber }: EventOptions) {
+    const ctx = await callContext({ callSession });
+    if (!await current(ctx)) return;
     void platformInfo;
     void platform;
     const { userSettings } = await chrome.storage.local.get('userSettings') as { userSettings: UnknownRecord };
@@ -50,6 +53,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform, c
             let newContactInfo: UnknownRecord = {};
             if (data.body.formData.contact === 'createNewContact') {
                 const createContactResult = await contactCore.createContact({
+                    contactSession: ctx.callSession,
                     platformName,
                     serverUrl: manifest.serverUrl,
                     phoneNumber: contactPhoneNumber,
@@ -58,16 +62,17 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform, c
                     additionalSubmission
                 }) as UnknownRecord;
                 newContactInfo = createdContact(createContactResult);
-                if (!newContactInfo) return;
+                if (!newContactInfo || !await current(ctx)) return;
                 if (userCore.getopenContactPageAfterCreationSetting(userSettings).value) {
                     await contactCore.openContactPage({ manifest, platformName, phoneNumber: contactPhoneNumber, contactId: newContactInfo.id, contactType: data.body.formData.newContactType });
                 }
             }
 
             const contactId = newContactInfo?.id ?? logContactId(data.body.formData.contact, platformName);
-            await logCore.addLog(
+            const saved = await logCore.addLog(
                 {
                     serverUrl: manifest.serverUrl,
+                    ...ctx,
                     logType: 'Call',
                     logInfo: data.body.call,
                     isMain: true,
@@ -76,11 +81,12 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform, c
                     transcript: data.body.transcript,
                     subject: data.body.formData.activityTitle ?? "",
                     contactId,
-                    contactType: data.body.formData.newContactType === '' ? data.body.formData.contactType : data.body.formData.newContactType,
-                    contactName: data.body.formData.newContactName === '' ? data.body.formData.contactName : data.body.formData.newContactName,
+                    contactType: data.body.formData.newContactType || data.body.formData.contactType,
+                    contactName: data.body.formData.newContactName || data.body.formData.contactName,
                     additionalSubmission,
                     activityCompletionReady: data.body.activityCompletionReady ?? false
                 });
+            if ((ctx.callSession && !saved) || !await current(ctx)) return;
             // Optional: schedule callback into Call Back after successful log creation
             try {
                 if (data.body.formData.scheduleCallback && data.body.formData.callbackDateTime) {
@@ -88,8 +94,8 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform, c
                     const rcAccountId = rcUserInfo?.rcAccountId ?? '';
                     const schedulePayload = {
                         contactId,
-                        contactType: data.body.formData.newContactType === '' ? data.body.formData.contactType : data.body.formData.newContactType,
-                        contactName: data.body.formData.newContactName === '' ? data.body.formData.contactName : data.body.formData.newContactName,
+                        contactType: data.body.formData.newContactType || data.body.formData.contactType,
+                        contactName: data.body.formData.newContactName || data.body.formData.contactName,
                         phoneNumber: contactPhoneNumber,
                         scheduledAt: data.body.formData.callbackDateTime,
                         note: data.body.formData.note ?? ''
@@ -108,13 +114,14 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform, c
             if (supportDisposition && !isObjectEmpty(additionalSubmission) && !userCore.getOneTimeLogSetting(userSettings).value) {
                 await dispositionCore.upsertDisposition({
                     serverUrl: manifest.serverUrl,
+                    ...ctx,
                     logType: 'Call',
                     sessionId: data.body.call.sessionId,
-                    dispositions: { ...additionalSubmission, note: data.body.formData.note ?? "" }
+                    dispositions: { ...additionalSubmission, ...(ctx.callSession && { copyToContactComments: false }), note: data.body.formData.note ?? "" }
                 });
                 // update unlogged call page list
                 let { unloggedCallPageDataCache } = await chrome.storage.local.get({ unloggedCallPageDataCache: null }) as { unloggedCallPageDataCache?: UnknownRecord[] | null };
-                if (unloggedCallPageDataCache) {
+                if (unloggedCallPageDataCache && await current(ctx)) {
                     unloggedCallPageDataCache = unloggedCallPageDataCache.filter(c => c.sessionId !== data.body.call.sessionId);
                     const unloggedCallPageRender = logPage.getUnloggedCallPageRender({ unloggedCalls: unloggedCallPageDataCache });
                     getWidgetFrameWindow().postMessage({
@@ -127,8 +134,9 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform, c
             break;
         // Case 1.2: update log
         case 'editLog':
-            await logCore.updateLog({
+            const updated = await logCore.updateLog({
                 serverUrl: manifest.serverUrl,
+                ...ctx,
                 logType: 'Call',
                 telephonySessionId: data.body.call.telephonySessionId,
                 sessionId: data.body.call.sessionId,
@@ -146,9 +154,11 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform, c
                 activityCompletionReady: data.body.activityCompletionReady ?? false,
                 isShowNotification: true
             });
+            if ((ctx.callSession && !updated) || !await current(ctx)) return;
             if (supportDisposition && !isObjectEmpty(additionalSubmission) && !userCore.getOneTimeLogSetting(userSettings).value) {
                 await dispositionCore.upsertDisposition({
                     serverUrl: manifest.serverUrl,
+                    ...ctx,
                     logType: 'Call',
                     sessionId: data.body.call.sessionId,
                     dispositions: { ...additionalSubmission, note: data.body.formData.note ?? "" }

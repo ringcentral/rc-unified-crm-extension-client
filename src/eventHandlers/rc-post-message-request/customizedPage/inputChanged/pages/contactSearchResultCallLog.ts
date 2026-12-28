@@ -1,3 +1,4 @@
+import { callContext, callKey, current } from '../../../../../service/bullhornCalls';
 import { contactValue, sameContact } from '../../../../../lib/contactIdentity';
 import logPage from '../../../../../components/logPage';
 
@@ -27,12 +28,15 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
   // Ensure isNewContact is not set for real contacts
   const selectedContact = { ...match };
   delete selectedContact.isNewContact;
-  const { cacheLogPageData } = await chrome.storage.local.get('cacheLogPageData') as { cacheLogPageData: UnknownRecord };
+  const ctx = await callContext();
+  const key = callKey(ctx, 'cacheLogPageData');
+  const cacheLogPageData = (await chrome.storage.local.get(key))[key] as UnknownRecord;
+  if (!cacheLogPageData || !await current(ctx)) return;
   const contactData = cacheLogPageData.contactInfo;
   if (!contactData.some((c: UnknownRecord) => sameContact(c, selectedContact, platformName))) {
     contactData.push(selectedContact);
   }
-  if (contactData.length > 0) {
+  if (!ctx.callSession && contactData.length > 0) {
     const cachedSearchContactKey = `rc-crm-search-contact-${data.body.formData?.contactPhoneNumber}`;
     const storageObj = await chrome.storage.local.get(cachedSearchContactKey) as UnknownRecord;
     const contactArr = storageObj[cachedSearchContactKey] || [];

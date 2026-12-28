@@ -2,17 +2,19 @@ import { RcLoading } from '@ringcentral/juno';
 import React, { useState, useEffect } from 'react';
 
 export default () => {
-    const [isLoading, setLoading] = useState(false);
+    // null is idle. Legacy loading messages share an undefined owner.
+    const [owner, setOwner] = useState<string | undefined | null>(null);
 
     function onEvent(e: MessageEvent) {
         if (!e?.data?.type) {
             return;
         }
+        const ownerId = typeof e.data.ownerId === 'string' ? e.data.ownerId : undefined;
         if (e.data.type === 'rc-log-modal-loading-on') {
-            setLoading(true);
+            setOwner(ownerId);
         }
         if (e.data.type === 'rc-log-modal-loading-off') {
-            setLoading(false);
+            setOwner(active => active === ownerId ? null : active);
         }
     }
 
@@ -25,7 +27,7 @@ export default () => {
 
     return (
         <div>
-            <RcLoading loading={isLoading} />
+            <RcLoading loading={owner !== null} />
         </div>
     )
 }

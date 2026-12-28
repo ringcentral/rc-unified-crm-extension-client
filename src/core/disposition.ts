@@ -1,9 +1,10 @@
+import { callContext, current, saveDisposition, type CallContext } from '../service/bullhornCalls';
 import axios from 'axios';
 import { showNotification, getRcCallLogIdentity } from '../lib/util';
 
 type LogType = 'Call' | string;
 
-interface UpsertDispositionOptions {
+interface UpsertDispositionOptions extends CallContext {
   serverUrl: string;
   logType: LogType;
   sessionId: string;
@@ -27,7 +28,12 @@ export async function upsertDisposition({
   logType,
   sessionId,
   dispositions,
+  callSession,
 }: UpsertDispositionOptions): Promise<void> {
+  if (logType === 'Call') {
+    const ctx = await callContext({ callSession });
+    if (ctx.callSession) return saveDisposition(ctx.callSession, sessionId, dispositions);
+  }
   const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as {
     rcUnifiedCrmExtJwt?: string;
   };
@@ -45,6 +51,7 @@ export async function upsertDisposition({
           extensionNumber,
           hashedExtensionId,
         };
+        if (!await current({ callSession: null })) return;
         const callLogRes = await axios.put(`${serverUrl}/callDisposition`, patchBody);
         const data = callLogRes.data as CallDispositionResponse;
         if (data.returnMessage) {
