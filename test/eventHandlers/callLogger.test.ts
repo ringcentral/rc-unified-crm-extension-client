@@ -269,7 +269,7 @@ async function loadCreateLog() {
   };
 }
 
-async function loadLogForm() {
+async function loadLogForm(realCallWrites = false) {
   vi.resetModules();
   vi.doUnmock('../../src/eventHandlers/rc-post-message-request/callLogger/logForm.ts');
   vi.doMock('../../src/i18n/index.ts', () => ({ t: vi.fn(key => key) }));
@@ -279,6 +279,7 @@ async function loadLogForm() {
   const util = {
     isObjectEmpty: vi.fn((obj) => Object.keys(obj || {}).length === 0),
     showNotification: vi.fn(),
+    getRcCallLogIdentity: vi.fn(async () => ({ extensionNumber: '101', hashedExtensionId: 'h1' })),
   };
   vi.doMock('../../src/lib/util.ts', () => util);
 
@@ -319,6 +320,10 @@ async function loadLogForm() {
   };
   vi.doMock('../../src/components/logPage.ts', () => ({ default: logPage }));
 
+  if (realCallWrites) {
+    vi.doUnmock('../../src/core/log.ts');
+    vi.doUnmock('../../src/core/disposition.ts');
+  }
   const logForm = await loadModule('../../src/eventHandlers/rc-post-message-request/callLogger/logForm.ts');
   return {
     logForm,
@@ -2067,6 +2072,40 @@ describe('Bullhorn UIF call widget', () => {
     expect(logCore.getLog).toHaveBeenCalled();
     expect(handlers.createLog.onEvent).not.toHaveBeenCalled();
     expect(handlers.callLogSync.onEvent).not.toHaveBeenCalled();
+  });
+
+  const edit = eventFor({ formData: { triggerType: 'editLog', noteActions: 'none',
+    copyToContactComments: true, note: 'Agent note' } });
+
+  it('sends one authenticated copy-only disposition after a confirmed edit', async () => {
+    const { logForm } = await loadLogForm(true);
+    http.mockResolvedValueOnce(Response.json({ successful: true, logId: 801 }))
+      .mockResolvedValueOnce(Response.json({ successful: true }));
+    await logForm.onEvent({ ...selected, data: edit });
+    expect(http.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
+      [uif.origin + '/callLog', 'PATCH'], [uif.origin + '/callDisposition', 'PUT'],
+    ]);
+    const put = http.mock.calls[1][1];
+    expect(put.headers).toEqual({ Authorization: 'Bearer first', 'Content-Type': 'application/json' });
+    expect(JSON.parse(String(put.body))).toEqual({
+      sessionId: 'session-1', extensionNumber: '101', hashedExtensionId: 'h1', additionalSubmission: {},
+      dispositions: { copyToContactComments: true, note: 'Agent note' },
+    });
+  });
+
+  it.each(['failed', 'permission denied', 'superseded'])('skips disposition after an edit that was %s', async outcome => {
+    const { logForm } = await loadLogForm(true);
+    const settings = await import('../../src/service/bullhornSettings');
+    const sync = vi.spyOn(settings, 'syncPreferences').mockResolvedValue(undefined);
+    http.mockImplementationOnce(async () => {
+      if (outcome === 'superseded') seedStorage({ bullhornUifSession: { ...uif.session, id: 'B' } });
+      return Response.json({ successful: outcome !== 'failed', logId: 801,
+        returnMessage: outcome === 'permission denied' ? { messageType: 'warning', message: 'Permission denied' } : undefined });
+    });
+    await logForm.onEvent({ ...selected, data: edit });
+    expect(http).toHaveBeenCalledExactlyOnceWith(uif.origin + '/callLog', expect.objectContaining({ method: 'PATCH' }));
+    expect(sync).toHaveBeenCalledTimes(outcome === 'permission denied' ? 1 : 0);
+    sync.mockRestore();
   });
 
   it('gates follow-up on a confirmed write and copies comments only on create', async () => {
