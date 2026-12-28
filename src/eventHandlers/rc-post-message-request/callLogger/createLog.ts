@@ -1,5 +1,5 @@
 import { callContext, current, callKey, type CallContext } from '../../../service/bullhornCalls';
-import { createdContact, placeholderFields } from '../contactCreation';
+import { conflictPolicyUnchanged, createdContact, placeholderFields } from '../contactCreation';
 import { sameContact } from '../../../lib/contactIdentity';
 import contactCore from '../../../core/contact';
 import { showNotification, responseMessage, isObjectEmpty } from '../../../lib/util';
@@ -56,7 +56,7 @@ async function onEvent({ callSession, data, triggerTypeInUse, manifest, platform
             callMatchedContact.unshift(cachedContact);
         }
     }
-    let defaultingContact = callMatchedContact?.length > 0 ? callMatchedContact[0] : null;
+    let defaultingContact = contactSession && isAutoLog ? getExistingContacts(callMatchedContact)[0] : callMatchedContact?.[0] ?? null;
     if (data.body.call.toNumberEntity) {
         if (callMatchedContact.some(c => c.id == data.body.call.toNumberEntity)) {
             const toNumberEntityContact = callMatchedContact.find(c => c.id == data.body.call.toNumberEntity);
@@ -77,27 +77,43 @@ async function onEvent({ callSession, data, triggerTypeInUse, manifest, platform
             telephonySessionId: data.body.call.telephonySessionId,
         }) ?? "";
     }
-    let { hasConflict, autoSelectAdditionalSubmission, requireManualDisposition, conflictType } = await getLogConflictInfo({
+    const conflictFor = (contactInfo: UnknownRecord[]) => getLogConflictInfo({
         platform,
         isAutoLog,
-        contactInfo: callMatchedContact,
+        contactInfo,
         logType: 'callLog',
         direction: data.body.call.direction,
         isVoicemail: false
     });
+    let { hasConflict, autoSelectAdditionalSubmission, requireManualDisposition, conflictType } = await conflictFor(callMatchedContact);
 
     if (!await current(ctx)) return;
     if (isAutoLog && !isCallAutoPopup) {
+        const eligibleSettings = async () => {
+            if (!contactSession) return await current(ctx) ? userSettings : null;
+            const latest = await chrome.storage.local.get({ userSettings: {}, isAdmin: false }) as { userSettings: UnknownRecord; isAdmin: boolean };
+            return await current(ctx) && userCore.getAutoLogCallSetting(latest.userSettings, latest.isAdmin).value
+                && (!isExtensionNumber || latest.userSettings?.allowExtensionNumberLogging?.value)
+                && !userCore.getCallPopSetting(latest.userSettings).value
+                && userCore.getOneTimeLogSetting(latest.userSettings).value === userCore.getOneTimeLogSetting(userSettings).value
+                ? latest.userSettings : null;
+        };
+        const resolutionSettings = await eligibleSettings();
+        if (!resolutionSettings) return;
+        const stillEligible = async () => {
+            const latest = await eligibleSettings();
+            return latest && (!contactSession || conflictPolicyUnchanged(conflictType, resolutionSettings, latest));
+        };
         let autoLogConflictWarningMessage = null;
         // Case: auto log but encountering multiple selection that needs user input, so shown as conflicts
         if (hasConflict) {
             // Sub-case: Unknown contact
             if (conflictType === CONSTANTS.UNKNOWN_CONTACT_CONFLICT_TYPE) {
-                if (userCore.getUnknownContactPreferenceSetting(userSettings).value === 'createNewPlaceholderContact') {
+                if (userCore.getUnknownContactPreferenceSetting(resolutionSettings).value === 'createNewPlaceholderContact') {
                     const callerId = data.body.call.direction === 'Inbound' ? data.body.call.from.name : data.body.call.to.name;
                     let newContactName = (callerId ? callerId : '') + ' ' + (data.body.call.direction === 'Inbound' ? data.body.call.from.phoneNumber : data.body.call.to.phoneNumber);
-                    newContactName = userCore.getNewContactNamePrefixSetting(userSettings).value + newContactName;
-                    const newContactType = userCore.getNewContactTypeSetting(userSettings, platform.contactTypes).value;
+                    newContactName = userCore.getNewContactNamePrefixSetting(resolutionSettings).value + newContactName;
+                    const newContactType = userCore.getNewContactTypeSetting(resolutionSettings, platform.contactTypes).value;
                     const additionalSubmission = platform.page?.newContact?.additionalFields
                         ? placeholderFields(callMatchedContact[0]?.additionalInfo?.[newContactType]) : {};
                     const newContactInfo = await contactCore.createContact({
@@ -111,7 +127,7 @@ async function onEvent({ callSession, data, triggerTypeInUse, manifest, platform
                     }) as UnknownRecord;
                     defaultingContact = createdContact(newContactInfo);
                     if (!defaultingContact || !await current(ctx)) return;
-                    if (defaultingContact?.id && userCore.getopenContactPageAfterCreationSetting(userSettings).value) {
+                    if (defaultingContact?.id && userCore.getopenContactPageAfterCreationSetting(resolutionSettings).value) {
                         await contactCore.openContactPage({
                             manifest,
                             platformName,
@@ -124,7 +140,7 @@ async function onEvent({ callSession, data, triggerTypeInUse, manifest, platform
                 }
             }
             else if (conflictType === CONSTANTS.MULTIPLE_CONTACTS_CONFLICT_TYPE) {
-                const multipleContactPreference = userCore.getMultipleContactsPreferenceSetting(userSettings).value;
+                const multipleContactPreference = userCore.getMultipleContactsPreferenceSetting(resolutionSettings).value;
                 const existingMatchedContacts = getExistingContacts(callMatchedContact);
                 switch (multipleContactPreference) {
                     case 'skipLogging':
@@ -149,6 +165,10 @@ async function onEvent({ callSession, data, triggerTypeInUse, manifest, platform
                         }
                         break;
                 }
+            }
+            if (contactSession && !hasConflict && defaultingContact?.additionalInfo) {
+                ({ autoSelectAdditionalSubmission, requireManualDisposition } = await conflictFor([defaultingContact]));
+                if (!await current(ctx)) return;
             }
             window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
             if (hasConflict) {
@@ -185,6 +205,7 @@ async function onEvent({ callSession, data, triggerTypeInUse, manifest, platform
                 });
                 const noteToUse = cachedNote || logInfo.note || (contactSession ? undefined : '');
 
+                if (!await stillEligible()) return;
                 await logCore.updateLog({
                     serverUrl: manifest.serverUrl,
                     ...ctx,
@@ -207,7 +228,7 @@ async function onEvent({ callSession, data, triggerTypeInUse, manifest, platform
                 });
             }
             else {
-                // auto log
+                if (!await stillEligible()) return;
                 const saved = await logCore.addLog(
                     {
                         serverUrl: manifest.serverUrl,

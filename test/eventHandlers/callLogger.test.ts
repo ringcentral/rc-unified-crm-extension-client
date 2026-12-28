@@ -93,7 +93,7 @@ async function loadCallLoggerIndex() {
   vi.doMock('../../src/lib/util.ts', () => util);
 
   const logCore = {
-    getLog: vi.fn(async () => ({ callLogs: [] })),
+    getLog: vi.fn(async (): Promise<{ successful?: boolean; callLogs: Record<string, unknown>[] }> => ({ callLogs: [] })),
     getCachedNote: vi.fn(async () => 'cached note'),
   };
   vi.doMock('../../src/core/log.ts', () => ({ default: logCore }));
@@ -202,11 +202,13 @@ async function loadCreateLog() {
   vi.doMock('../../src/core/log.ts', () => ({ default: logCore }));
 
   const userCore: Record<string, any> = {
-    getUnknownContactPreferenceSetting: vi.fn(() => ({ value: 'createNewPlaceholderContact' })),
+    getUnknownContactPreferenceSetting: vi.fn(settings => ({ value: settings?.unknownContactPreference?.value ?? 'createNewPlaceholderContact' })),
     getNewContactNamePrefixSetting: vi.fn(() => ({ value: 'Auto ' })),
     getNewContactTypeSetting: vi.fn(() => ({ value: 'Lead' })),
     getopenContactPageAfterCreationSetting: vi.fn((settings) => ({ value: settings?.openContactPageAfterCreation?.value ?? false })),
-    getMultipleContactsPreferenceSetting: vi.fn(() => ({ value: 'firstAlphabetical' })),
+    getAutoLogCallSetting: vi.fn(settings => ({ value: settings?.autoLogCall?.value })),
+    getCallPopSetting: vi.fn(() => ({ value: false })),
+    getMultipleContactsPreferenceSetting: vi.fn(settings => ({ value: settings?.multipleContactsPreference?.value ?? 'firstAlphabetical' })),
     getOneTimeLogSetting: vi.fn(() => ({ value: false })),
   };
   vi.doMock('../../src/core/user.ts', () => ({ default: userCore }));
@@ -856,6 +858,7 @@ describe('callLogger index', () => {
   });
 
   it('auto logs call-connected presence updates', async () => {
+    seedStorage({ userSettings: { autoLogCall: { value: true } } });
     const { callLogger, handlers } = await loadCallLoggerIndex();
 
     await callLogger.onEvent({
@@ -2062,6 +2065,88 @@ describe('Bullhorn UIF call widget', () => {
     expect(util.responseMessage).not.toHaveBeenCalled();
     expect(post).not.toHaveBeenCalledWith({ type: 'rc-log-modal-loading-off' }, '*');
     post.mockRestore();
+  });
+
+  it('skips a first missed queue sync without a stored queue marker', async () => {
+    const { callLogger, handlers, logCore, util } = await loadCallLoggerIndex();
+    seedStorage({ userSettings: { autoLogCall: { value: true } } });
+    expect(await chrome.storage.local.get('is-call-queue-session-1')).toEqual({});
+    const call = baseCall({ queueCall: true, result: 'Missed' });
+    await callLogger.onEvent({ ...selected, data: eventFor({ triggerType: 'callLogSync', call }) });
+    expect(logCore.getLog).not.toHaveBeenCalled();
+    expect(handlers.createLog.onEvent).not.toHaveBeenCalled();
+    expect(handlers.callLogSync.onEvent).not.toHaveBeenCalled();
+    expect(util.responseMessage).toHaveBeenCalledExactlyOnceWith('request-1', { data: 'ok' });
+  });
+
+  it.each([
+    ['Unknown contact', 'unknownContactPreference', 'createNewPlaceholderContact'],
+    ['Multiple contacts', 'multipleContactsPreference', 'firstAlphabetical'],
+  ])('respects a new skip policy for %s while automatic calls remain enabled', async (conflictType, key, value) => {
+    const { createLog, contactCore, logCore, logUtil } = await loadCreateLog();
+    const userSettings = { autoLogCall: { value: true }, [key]: { value } };
+    seedStorage({ userSettings });
+    logUtil.getLogConflictInfo.mockImplementationOnce(async () => {
+      seedStorage({ userSettings: { ...userSettings, [key]: { value: 'skipLogging' } } });
+      return { hasConflict: true, conflictType };
+    });
+    await createLog.onEvent({
+      ...selected, callSession: uif.session, userSettings, data: eventFor(), triggerTypeInUse: 'createLog',
+      contactPhoneNumber: '+16505550100', existingCalls: [], isAutoLog: true, isCallAutoPopup: false, isExtensionNumber: false,
+    });
+    expect(logUtil.getLogConflictInfo).toHaveBeenCalled();
+    expect(contactCore.createContact).not.toHaveBeenCalled();
+    expect(logCore.addLog).not.toHaveBeenCalled();
+  });
+
+  it.each(['presenceUpdate', 'callLogSync'])('checks admin suppression after %s lookup', async triggerType => {
+    const { callLogger, handlers, logCore, userCore, util } = await loadCallLoggerIndex();
+    const userSettings = { autoLogCall: { value: true }, serverSideLogging: { enable: true, loggingLevel: 'User' } };
+    seedStorage({ userSettings, isAdmin: false });
+    userCore.getAutoLogCallSetting.mockImplementation((_settings, admin) => ({ value: !admin }));
+    logCore.getLog.mockImplementationOnce(async () => {
+      seedStorage({ isAdmin: true });
+      return { successful: true, callLogs: [{ sessionId: 'session-1', matched: false }] };
+    });
+    await callLogger.onEvent({ ...selected, data: eventFor({ triggerType, call: baseCall({ result: 'Disconnected' }) }) });
+    expect(userCore.getAutoLogCallSetting).toHaveBeenCalledWith(userSettings, true);
+    expect(handlers.createLog.onEvent).not.toHaveBeenCalled();
+    expect(util.responseMessage).toHaveBeenCalledWith('request-1', { data: 'ok' });
+  });
+
+  it('suppresses disabled presence but allows matched sync enrichment outside one-time mode', async () => {
+    const { callLogger, handlers, logCore } = await loadCallLoggerIndex();
+    logCore.getLog.mockResolvedValue({ successful: true, callLogs: [{ sessionId: 'session-1', matched: true }] });
+    const presence = eventFor({ triggerType: 'presenceUpdate', call: baseCall({ result: 'CallConnected' }) });
+    const sync = eventFor({ triggerType: 'callLogSync' });
+    await callLogger.onEvent({ ...selected, data: presence });
+    await callLogger.onEvent({ ...selected, data: sync });
+    expect(handlers.callLogSync.onEvent).toHaveBeenCalledTimes(1);
+    seedStorage({ userSettings: { autoLogCall: { value: true }, oneTimeLog: { value: true } } });
+    await callLogger.onEvent({ ...selected, data: presence });
+    await callLogger.onEvent({ ...selected, data: sync });
+    expect(handlers.callLogSync.onEvent).toHaveBeenCalledTimes(1);
+    expect(handlers.createLog.onEvent).not.toHaveBeenCalled();
+  });
+
+  it('discards a recovered history record from a previous UIF session before caching readiness', async () => {
+    const { callLogger, logCore } = await loadCallLoggerIndex();
+    seedStorage({ userSettings: { autoLogCall: { value: true } } });
+    vi.mocked(RCAdapter.getCallLog!).mockImplementationOnce(async () => {
+      seedStorage({ bullhornUifSession: { ...uif.session, id: 'B' } });
+      return baseCall();
+    });
+    vi.useFakeTimers();
+    try {
+      await callLogger.onEvent({ ...selected, data: eventFor({ triggerType: 'presenceUpdate',
+        call: baseCall({ sessionId: 'telephony-1', result: 'Disconnected', action: undefined }) }) });
+      await vi.runAllTimersAsync();
+      expect(RCAdapter.getCallLog).toHaveBeenCalled();
+      expect(await chrome.storage.local.get('call-log-data-ready-session-1')).toEqual({});
+      expect(logCore.getLog).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('stops automatic creation on lookup failure', async () => {

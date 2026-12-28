@@ -57,6 +57,18 @@ function platform() {
 }
 
 describe('logUtil', () => {
+  it('excludes the create action when choosing an automatic Note Action', async () => {
+    const logUtil = await loadLogUtil();
+    const action = { id: 'createNewContact' };
+    const person = { id: 701, additionalInfo: { noteActions: [{ const: 'Phone' }] } };
+    const options = { platform: platform(), logType: 'callLog', direction: 'Inbound', isAutoLog: true };
+    expect(await logUtil.getLogConflictInfo({ ...options, contactInfo: [action] })).toMatchObject({ hasConflict: true });
+    expect(await logUtil.getLogConflictInfo({ ...options, contactInfo: [action, person] })).toMatchObject({
+      hasConflict: false, autoSelectAdditionalSubmission: { noteActions: 'Phone' },
+    });
+  });
+
+
   it('defaults log page form data from user settings and matching field options', async () => {
     seedStorage({
       userSettings: {

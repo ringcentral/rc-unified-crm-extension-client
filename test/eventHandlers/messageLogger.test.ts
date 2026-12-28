@@ -1102,9 +1102,7 @@ describe('messageLogger', () => {
       ...context,
     });
     expect(logCore.addLog).not.toHaveBeenCalled();
-    expect(logUtil.getLogConflictInfo).toHaveBeenCalledWith(expect.objectContaining({
-      isAutoLog: false,
-    }));
+    expect(logUtil.getLogConflictInfo).not.toHaveBeenCalled();
 
     contactCore.getContact.mockResolvedValueOnce({ contactInfo: null });
     logUtil.getLogConflictInfo.mockResolvedValueOnce({
@@ -1582,8 +1580,95 @@ describe('UIF message widget', () => {
   const binding = { origin: uif.origin, owner: '123', id: 'A' };
   const key = (part: string) => JSON.stringify(['bullhornMessage', uif.origin, '123', 'A', 'rc-crm-conversation-' + part + '-conversation-log-1']);
 
+  it.each([
+    ['SMS', 'Inbound', 'autoLogSMS'],
+    ['VoiceMail', 'Inbound', 'autoLogVoicemail'],
+    ['Fax', 'Inbound', 'autoLogInboundFax'],
+    ['Fax', 'Outbound', 'autoLogOutboundFax'],
+  ])('checks %s %s eligibility before using a saved contact', async (type, direction, setting) => {
+    const { messageLogger, logCore, contactCore, util } = await loadMessageLogger();
+    const data = eventFor({ conversation: conversation({ type, messages: [{ id: 123, direction }], selectedMessageIds: [123] }), selectedMessageIds: [123] });
+    const userSettings = { autoLogSMS: { value: true }, autoLogVoicemail: { value: true },
+      autoLogInboundFax: { value: true }, autoLogOutboundFax: { value: true }, [setting]: { value: false } };
+    seedStorage({ userSettings, [key('pref')]: { contact: { id: 25, type: 'Lead' } } });
+    await messageLogger.onEvent({ ...options, data });
+    expect(logCore.addLog).not.toHaveBeenCalled();
+    expect(contactCore.getContact).not.toHaveBeenCalled();
+    expect(contactCore.createContact).not.toHaveBeenCalled();
+    expect(util.responseMessage).toHaveBeenCalledWith('request-1', { data: 'ok' });
+    seedStorage({ userSettings: { [setting]: { value: true } } });
+    await messageLogger.onEvent({ ...options, data });
+    expect(logCore.addLog).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ contactId: 25 }));
+    expect(logCore.addLog.mock.calls[0][0]).not.toHaveProperty('selectedMessageIds');
+    expect(logCore.addLog.mock.calls[0][0].logInfo).not.toHaveProperty('selectedMessageIds');
+  });
+
+  it('uses the chosen group member contact for Note Action and skips extension recipients', async () => {
+    const { messageLogger, logCore, contactCore, logUtil } = await loadMessageLogger();
+    seedStorage({ userSettings: { autoLogSMS: { value: true }, multipleContactsPreference: { value: 'firstAlphabetical' } } });
+    const chosen = { name: 'Alice', id: 71, additionalInfo: { noteActions: [{ const: 'SMS' }] } };
+    contactCore.getContact.mockResolvedValueOnce({ contactInfo: [{ name: 'Bob', id: 72 }, chosen] });
+    logUtil.getLogConflictInfo.mockResolvedValueOnce({ hasConflict: true, conflictType: CONSTANTS.MULTIPLE_CONTACTS_CONFLICT_TYPE })
+      .mockResolvedValueOnce({ hasConflict: false, autoSelectAdditionalSubmission: { noteActions: 'SMS' } });
+    const correspondents = [{ extensionNumber: '101' }, { phoneNumber: '+16505550100' }];
+    await messageLogger.onEvent({ ...options, data: eventFor({ conversation: conversation({ correspondents }) }) });
+    expect(contactCore.getContact).toHaveBeenCalledTimes(1);
+    expect(logUtil.getLogConflictInfo).toHaveBeenLastCalledWith(expect.objectContaining({ contactInfo: [chosen] }));
+    expect(logCore.addLog).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      contactId: 71, additionalSubmission: { noteActions: 'SMS' }, logInfo: expect.objectContaining({ correspondents }),
+    }));
+  });
+
+  it.each([
+    [1, CONSTANTS.UNKNOWN_CONTACT_CONFLICT_TYPE, 'unknownContactPreference', 'createNewPlaceholderContact'],
+    [2, CONSTANTS.UNKNOWN_CONTACT_CONFLICT_TYPE, 'unknownContactPreference', 'createNewPlaceholderContact'],
+    [1, CONSTANTS.MULTIPLE_CONTACTS_CONFLICT_TYPE, 'multipleContactsPreference', 'firstAlphabetical'],
+    [2, CONSTANTS.MULTIPLE_CONTACTS_CONFLICT_TYPE, 'multipleContactsPreference', 'firstAlphabetical'],
+  ] as const)('refreshes policy for %i SMS recipient(s) and %s while SMS stays enabled', async (count, conflictType, key, value) => {
+    const { messageLogger, logCore, contactCore, logUtil } = await loadMessageLogger();
+    const userSettings = { autoLogSMS: { value: true }, [key]: { value } };
+    seedStorage({ userSettings });
+    logUtil.getLogConflictInfo.mockImplementationOnce(async () => {
+      seedStorage({ userSettings: { ...userSettings, [key]: { value: 'skipLogging' } } });
+      return { hasConflict: true, conflictType };
+    });
+    const correspondents = [{ phoneNumber: '111' }, { phoneNumber: '222' }].slice(0, count);
+    await messageLogger.onEvent({ ...options, data: eventFor({ conversation: conversation({ correspondents }) }) });
+    expect(logUtil.getLogConflictInfo).toHaveBeenCalled();
+    expect(contactCore.createContact).not.toHaveBeenCalled();
+    expect(logCore.addLog).toHaveBeenCalledTimes(count - 1);
+    if (count === 2) expect(logCore.addLog).toHaveBeenCalledWith(expect.objectContaining({ contactPhoneNumber: '222' }));
+  });
+
+  it('withholds the SMS Note when policy changes while creating the placeholder', async () => {
+    const { messageLogger, logCore, contactCore, logUtil } = await loadMessageLogger();
+    const autoLogSMS = { value: true };
+    seedStorage({ userSettings: { autoLogSMS, unknownContactPreference: { value: 'createNewPlaceholderContact' } } });
+    logUtil.getLogConflictInfo.mockResolvedValueOnce({ hasConflict: true, conflictType: CONSTANTS.UNKNOWN_CONTACT_CONFLICT_TYPE });
+    contactCore.createContact.mockImplementationOnce(async () => {
+      seedStorage({ userSettings: { autoLogSMS, unknownContactPreference: { value: 'skipLogging' } } });
+      return { contactInfo: { id: 'new-contact', type: 'Lead', name: 'New Contact' } };
+    });
+    await messageLogger.onEvent({ ...options, data: eventFor() });
+    expect(contactCore.createContact).toHaveBeenCalledTimes(1);
+    expect(logCore.addLog).not.toHaveBeenCalled();
+  });
+
+  it('stops before placeholder creation if SMS is disabled during lookup', async () => {
+    const { messageLogger, logCore, contactCore, logUtil } = await loadMessageLogger();
+    seedStorage({ userSettings: { autoLogSMS: { value: true }, unknownContactPreference: { value: 'createNewPlaceholderContact' } } });
+    logUtil.getLogConflictInfo.mockImplementationOnce(async () => {
+      seedStorage({ userSettings: {} });
+      return { hasConflict: true, conflictType: CONSTANTS.UNKNOWN_CONTACT_CONFLICT_TYPE };
+    });
+    await messageLogger.onEvent({ ...options, data: eventFor() });
+    expect(logUtil.getLogConflictInfo).toHaveBeenCalled();
+    expect(contactCore.createContact).not.toHaveBeenCalled();
+    expect(logCore.addLog).not.toHaveBeenCalled();
+  });
+
   it('uses only the current session preference and forwards a manual selection', async () => {
-    seedStorage({ [key('pref')]: { contact: { id: 25, type: 'Lead' }, additionalSubmission: { noteActions: 'SMS' } },
+    seedStorage({ userSettings: { autoLogSMS: { value: true } }, [key('pref')]: { contact: { id: 25, type: 'Lead' }, additionalSubmission: { noteActions: 'SMS' } },
       'rc-crm-conversation-pref-conversation-log-1': { contact: { id: 9 } } });
     const { messageLogger, logCore, contactCore, util } = await loadMessageLogger();
     await messageLogger.onEvent({ ...options, data: eventFor() });

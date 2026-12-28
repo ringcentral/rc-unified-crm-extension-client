@@ -1,5 +1,5 @@
 import { disconnectedUif } from '../../../service/bullhornAuth';
-import { callContext, current, type CallContext } from '../../../service/bullhornCalls';
+import { callContext, callKey, current, type CallContext } from '../../../service/bullhornCalls';
 import { responseMessage, isObjectEmpty, showNotification } from '../../../lib/util';
 import logCore from '../../../core/log';
 import userCore from '../../../core/user';
@@ -45,23 +45,24 @@ async function getFinalCall(telephonySessionId: string): Promise<UnknownRecord |
 async function recoverProvisionalCall(options: EventOptions): Promise<void> {
     const { data } = options;
     const { telephonySessionId } = data.body.call;
-    if (pendingCallLookups.has(telephonySessionId) || typeof RCAdapter.getCallLog !== 'function') return;
+    const key = callKey(options, telephonySessionId);
+    if (pendingCallLookups.has(key) || typeof RCAdapter.getCallLog !== 'function') return;
 
     const lookup = Symbol();
-    pendingCallLookups.set(telephonySessionId, lookup);
+    pendingCallLookups.set(key, lookup);
     try {
         // The widget's history event can miss a call whose live session key
         // differs from the history key. Recover it through the shared telephony ID.
         for (const delay of callLookupDelays) {
             if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-            if (pendingCallLookups.get(telephonySessionId) !== lookup) return;
+            if (pendingCallLookups.get(key) !== lookup || !await current(options)) return;
             let call;
             try {
                 call = await getFinalCall(telephonySessionId);
             } catch {
                 continue;
             }
-            if (call && pendingCallLookups.get(telephonySessionId) === lookup) {
+            if (call && pendingCallLookups.get(key) === lookup) {
                 await onEvent({
                     ...options,
                     data: {
@@ -81,7 +82,7 @@ async function recoverProvisionalCall(options: EventOptions): Promise<void> {
             }
         }
     } finally {
-        if (pendingCallLookups.get(telephonySessionId) === lookup) pendingCallLookups.delete(telephonySessionId);
+        if (pendingCallLookups.get(key) === lookup) pendingCallLookups.delete(key);
     }
 }
 
@@ -101,12 +102,15 @@ async function onEvent(options: EventOptions) {
     const respond = (response: UnknownRecord) => {
         if (data.requestId !== undefined) responseMessage(data.requestId, response);
     };
+    if (options.callSession !== undefined && !await current(ctx)) return;
     if (data.body.triggerType === 'callLogSync' && data.body.call.action !== undefined && isCallDataComplete(data.body.call)) {
-        pendingCallLookups.delete(data.body.call.telephonySessionId);
+        pendingCallLookups.delete(callKey(ctx, data.body.call.telephonySessionId));
     }
     if (data.body?.call?.action) {
         const isQueue = await chrome.storage.local.get(`is-call-queue-${data.body.call.sessionId}`) as UnknownRecord;
-        if ((data.body.call.result === 'Missed' && isQueue[`is-call-queue-${data.body.call.sessionId}`]?.isQueue) || (data.body.call.delegationType === 'QueueForwarding' && data.body.call.result === 'Answered Elsewhere')) {
+        if (!await current(ctx)) return;
+        const queueCall = data.body.call.queueCall || isQueue[`is-call-queue-${data.body.call.sessionId}`]?.isQueue;
+        if ((data.body.call.result === 'Missed' && queueCall) || (data.body.call.delegationType === 'QueueForwarding' && data.body.call.result === 'Answered Elsewhere')) {
             getWidgetFrameWindow().postMessage({
                 type: 'rc-adapter-trigger-call-logger-match',
                 sessionIds: [data.body.call.sessionId]
@@ -169,7 +173,7 @@ async function onEvent(options: EventOptions) {
         readinessKey,
         recordingKey,
     ]) as UnknownRecord;
-    const userSettings = storedData.userSettings as UnknownRecord;
+    let userSettings = storedData.userSettings as UnknownRecord;
 
     // Live calls have no final record to recover. Opening the manual form (or
     // temporary note page) must not wait for the widget's record/AI lookups.
@@ -204,6 +208,7 @@ async function onEvent(options: EventOptions) {
         explicitlyFinal: isFinalDataResult,
         existingAutoDataReady: isRecorded || !hasRecording,
     });
+    if (!await current(ctx)) return;
     await chrome.storage.local.set({
         [readinessKey]: readiness,
     });
@@ -225,7 +230,7 @@ async function onEvent(options: EventOptions) {
         }
     }
     let isAutoLog = false;
-    const isCallAutoPopup = userCore.getCallPopSetting(userSettings).value;
+
     // extensions numbers should NOT be logged unless explicitly allowed
     const allowExtensionNumberLogging = userSettings?.allowExtensionNumberLogging?.value ?? false;
     const isExtensionNumber = data.body.call.direction === 'Inbound' ?
@@ -271,23 +276,29 @@ async function onEvent(options: EventOptions) {
     }
 
     let triggerTypeInUse = data.body.triggerType;
-    // Translate: If no existing call log, create condition here to navigate to auto log
-    if (userCore.getAutoLogCallSetting(userSettings, false).value && data.body.triggerType === 'callLogSync' && !(existingCalls?.length > 0 && existingCalls[0]?.matched)) {
-        triggerTypeInUse = 'createLog';
-        isAutoLog = true;
-    }
-
-    // Translate: Right after call, once presence update to Disconnect, auto log the call
-    if (data.body.triggerType === 'presenceUpdate') {
-        if (data.body.call.result === 'Disconnected' || data.body.call.result === 'CallConnected') {
+    const presence = data.body.triggerType === 'presenceUpdate';
+    const sync = data.body.triggerType === 'callLogSync';
+    if (presence || sync) {
+        // Preferences can change while waiting for call history or a CRM match.
+        const latest = await chrome.storage.local.get({ userSettings: {}, isAdmin: false });
+        if (!await current(ctx)) return finishDisconnected();
+        userSettings = latest.userSettings;
+        const matched = existingCalls?.[0]?.matched;
+        const oneTime = userCore.getOneTimeLogSetting(userSettings).value;
+        if ((isExtensionNumber && !userSettings?.allowExtensionNumberLogging?.value)
+            || (oneTime && (matched || !readiness.autoReady))
+            || (presence && !['Disconnected', 'CallConnected'].includes(data.body.call.result))) {
+            return respond({ data: 'ok' });
+        }
+        if (presence || !matched) {
+            if (!userCore.getAutoLogCallSetting(userSettings, latest.isAdmin).value) {
+                return respond({ data: 'ok' });
+            }
             triggerTypeInUse = 'createLog';
             isAutoLog = true;
         }
-        else {
-            respond({ data: 'ok' });
-            return;
-        }
     }
+    const isCallAutoPopup = userCore.getCallPopSetting(userSettings).value;
 
     // Translate: If want to create, but find log already exist, then change to edit
     if (data.body.triggerType === 'createLog' && !!existingCalls && existingCalls.find(l => l.sessionId == data.body.call.sessionId)?.matched) {

@@ -6,7 +6,7 @@ import contactCore from '../core/contact';
 import { showNotification, isObjectEmpty, getRcAccessToken } from '../lib/util';
 import logUtil from '../lib/logUtil';
 import { resolveVoicemailRecording } from '../lib/voicemail';
-import { hasProvisionalCallSessionId } from '../lib/callLogReadiness';
+import { hasProvisionalCallSessionId, isCallDataComplete } from '../lib/callLogReadiness';
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -15,7 +15,7 @@ interface ManifestLike {
   [key: string]: unknown;
 }
 
-interface RetroAutoCallLogOptions {
+interface RetroAutoCallLogOptions extends CallContext {
   manifest: ManifestLike;
   platformName: string;
   platform: UnknownRecord;
@@ -74,50 +74,68 @@ export async function retroAutoCallLog({
   manifest,
   platformName,
   platform,
+  callSession,
 }: RetroAutoCallLogOptions): Promise<void> {
-  const ctx = await callContext();
-  const { isAdmin } = await chrome.storage.local.get({ isAdmin: false }) as { isAdmin: boolean };
-  const { userSettings } = await chrome.storage.local.get({ userSettings: {} }) as { userSettings: UnknownRecord };
+  const ctx = await callContext({ callSession });
+  const eligibleSettings = async (): Promise<Record<string, any> | null> => {
+    const { userSettings, isAdmin } = await chrome.storage.local.get({ userSettings: {}, isAdmin: false });
+    return await current(ctx) && userCore.getEnableRetroCallLogSync(userSettings).value
+      && userCore.getAutoLogCallSetting(userSettings, isAdmin).value ? userSettings : null;
+  };
+  if (!await eligibleSettings()) return;
   const { rcAdditionalSubmission } = await chrome.storage.local.get({ rcAdditionalSubmission: {} }) as { rcAdditionalSubmission: UnknownRecord };
-  if (!userCore.getEnableRetroCallLogSync(userSettings).value) {
-    return;
-  }
   let retroLoggedCount = 0;
   const effectiveTotal = 10;
-  let effectiveCount = 0;
   const itemsPerPage = 50;
   const pageNumber = 1;
   const { calls } = await RCAdapter.getUnloggedCalls(itemsPerPage, pageNumber) as UnloggedCallsResponse;
-  const isAutoLog = userCore.getAutoLogCallSetting(userSettings, isAdmin).value;
-  if (!isAutoLog || calls.length === 0) {
-    return;
-  }
-  for (const c of calls) {
-    if (!await current(ctx)) return;
-    if (effectiveCount >= effectiveTotal) {
-      break;
-    }
+  for (const c of calls.slice(0, itemsPerPage)) {
+    if (retroLoggedCount >= effectiveTotal) break;
+    const settings = await eligibleSettings();
+    if (!settings) return;
     if (hasProvisionalCallSessionId(c)) {
       continue;
     }
-    const contactPhoneNumber = c.direction === 'Inbound' ? c.from.phoneNumber : c.to.phoneNumber;
-    const { matched: callContactMatched, returnMessage: callLogContactMatchMessage, contactInfo: callMatchedContact } = await contactCore.getContact({ ...(ctx.callSession && { contactSession: ctx.callSession }), serverUrl: manifest.serverUrl, phoneNumber: contactPhoneNumber, platformName });
-    void callLogContactMatchMessage;
+    const party = c.direction === 'Inbound' ? c.from : c.to;
+    const contactPhoneNumber = party?.phoneNumber || String(party?.extensionNumber ?? '');
+    const isExtensionNumber = !party?.phoneNumber || contactPhoneNumber.length <= 6;
+    if (ctx.callSession) {
+      if (!contactPhoneNumber || (isExtensionNumber && !settings.allowExtensionNumberLogging?.value)
+        || (userCore.getOneTimeLogSetting(settings).value && !isCallDataComplete(c))
+        || (c.delegationType === 'QueueForwarding' && c.result === 'Answered Elsewhere')
+        || (c.queueCall && (c.result === 'Ringing' || (c.telephonyStatus === 'Ringing' && c.result === 'Disconnected')))) continue;
+      if (c.result === 'Missed') {
+        const key = 'is-call-queue-' + c.sessionId;
+        const queue = await chrome.storage.local.get(key) as UnknownRecord;
+        if (c.queueCall || (queue[key] as { isQueue?: boolean })?.isQueue) continue;
+      }
+    }
+    const { matched: callContactMatched, contactInfo: callMatchedContact } = await contactCore.getContact({
+      ...(ctx.callSession && { contactSession: ctx.callSession, isExtensionNumber }),
+      serverUrl: manifest.serverUrl,
+      phoneNumber: contactPhoneNumber,
+      platformName,
+    });
+    if (!await current(ctx)) return;
     if (!callContactMatched) {
       continue;
     }
     const { hasConflict, autoSelectAdditionalSubmission } = await logUtil.getLogConflictInfo({
       platform,
-      isAutoLog,
+      isAutoLog: true,
       contactInfo: callMatchedContact,
       logType: 'callLog',
       direction: c.direction,
       isVoicemail: false,
     });
     if (!hasConflict) {
+      const contact = ctx.callSession
+        ? callMatchedContact.find(row => !row.isNewContact && row.id !== 'createNewContact')
+        : callMatchedContact[0];
+      if (ctx.callSession && !contact) continue;
       const callLogSubject = c.direction === 'Inbound' ?
-        `Inbound Call from ${callMatchedContact[0]?.name ?? ''}` :
-        `Outbound Call to ${callMatchedContact[0]?.name ?? ''}`;
+        `Inbound Call from ${contact?.name ?? ''}` :
+        `Outbound Call to ${contact?.name ?? ''}`;
       const note = await logCore.getCachedNote({ ...ctx, sessionId: c.sessionId, telephonySessionId: c.telephonySessionId });
       const existingLog = await logCore.getLog({
         ...ctx,
@@ -126,7 +144,10 @@ export async function retroAutoCallLog({
         sessionIds: c.sessionId,
         requireDetails: false,
       });
-      if (!await current(ctx)) return;
+      const userSettings = await eligibleSettings();
+      if (!userSettings) return;
+      if (ctx.callSession && ((isExtensionNumber && !userSettings.allowExtensionNumberLogging?.value)
+        || (userCore.getOneTimeLogSetting(userSettings).value && !isCallDataComplete(c)))) continue;
       if (!existingLog?.callLogs?.length || existingLog.successful === false) continue;
       if (existingLog.callLogs[0].matched === false) {
         const saved = await logCore.addLog(
@@ -141,9 +162,9 @@ export async function retroAutoCallLog({
             transcript: c.transcript,
             subject: callLogSubject,
             additionalSubmission: autoSelectAdditionalSubmission,
-            contactId: callMatchedContact[0]?.id,
-            contactType: callMatchedContact[0]?.type,
-            contactName: callMatchedContact[0]?.name,
+            contactId: contact?.id,
+            contactType: contact?.type,
+            contactName: contact?.name,
             isShowNotification: false,
           });
         if (!await current(ctx)) return;
@@ -163,7 +184,6 @@ export async function retroAutoCallLog({
           });
         }
         retroLoggedCount++;
-        effectiveCount++;
       }
       else {
         // force call log matcher check

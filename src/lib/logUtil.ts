@@ -101,7 +101,7 @@ function findMatchingFieldOption(options: UnknownRecord[] | undefined, value: un
 }
 
 function getExistingContacts(contactInfo: UnknownRecord[] = []): UnknownRecord[] {
-    return (contactInfo || []).filter(c => !c.isNewContact);
+    return (contactInfo || []).filter(c => !c.isNewContact && c.id !== 'createNewContact');
 }
 
 function toValidTimestamp(value: unknown): number | null {

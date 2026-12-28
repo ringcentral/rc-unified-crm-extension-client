@@ -1,3 +1,4 @@
+import { callContext } from '../service/bullhornCalls';
 import { trackEditSettings } from '../lib/analytics';
 import logService from '../service/logService';
 import { getManifest } from '../service/manifestService';
@@ -24,6 +25,7 @@ function stopRetroAutoCallLog(): void {
 }
 
 export async function onEvent({ data }: EventOptions): Promise<void> {
+  const ctx = await callContext();
   const { crmAuthed } = await chrome.storage.local.get({ crmAuthed: false }) as { crmAuthed: boolean };
   const manifest = await getManifest() as UnknownRecord;
   const platformInfo = await getPlatformInfo();
@@ -43,6 +45,7 @@ export async function onEvent({ data }: EventOptions): Promise<void> {
       retroAutoCallLogInProgress = true;
       try {
         await logService.retroAutoCallLog({
+          ...ctx,
           manifest: manifest as any,
           platformName,
           platform,

@@ -1,6 +1,6 @@
 import { messageKey } from '../../../service/bullhornMessages';
 import { captureContactSession, contactSessionCurrent, selectedUif, uifOrigin } from '../../../service/bullhornAuth';
-import { createdContact, placeholderFields } from '../contactCreation';
+import { conflictPolicyUnchanged, createdContact, placeholderFields } from '../contactCreation';
 import { logContactId, sameContact } from '../../../lib/contactIdentity';
 import userCore from '../../../core/user';
 import { showNotification, responseMessage } from '../../../lib/util';
@@ -41,21 +41,16 @@ function earliestCreatedMissingFieldMessage(activityLabel: string): string {
   return `${activityLabel} not logged. The earliest-created contact resolver requires every matched contact to include a created date. Contact your App Connect developer to add createdDate to the connector findContact response.`;
 }
 
-function isConversationAutoLogEnabled({
-  conversation,
-  isAutoLogSMS,
-  isAutoLogVoicemail,
-  isAutoLogInboundFax,
-  isAutoLogOutboundFax,
-}: UnknownRecord): boolean {
+function isConversationAutoLogEnabled(conversation: UnknownRecord, settings: UnknownRecord): boolean {
   const direction = conversation.messages?.[0]?.direction;
   switch (conversation.type) {
     case 'SMS':
-      return isAutoLogSMS;
+      return settings?.autoLogSMS?.value === true;
     case 'VoiceMail':
-      return isAutoLogVoicemail;
+      return settings?.autoLogVoicemail?.value === true;
     case 'Fax':
-      return (direction === 'Inbound' && isAutoLogInboundFax) || (direction === 'Outbound' && isAutoLogOutboundFax);
+      return (direction === 'Inbound' && settings?.autoLogInboundFax?.value === true)
+        || (direction === 'Outbound' && settings?.autoLogOutboundFax?.value === true);
     default:
       return false;
   }
@@ -114,7 +109,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
     return acknowledge();
   }
   const selection = data.body.selectedMessageIds ?? data.body.formData?.selectedMessageIds;
-  const submission = contactSession && selection != null ? { ...context, selectedMessageIds: selection } : context;
+  const submission = data.body.triggerType !== 'auto' && contactSession && selection != null ? { ...context, selectedMessageIds: selection } : context;
   const correspondents = data.body.conversation.correspondents ?? [];
   const { userSettings } = await chrome.storage.local.get('userSettings') as { userSettings: UnknownRecord };
   if (!await current()) return acknowledge();
@@ -122,22 +117,30 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
   if (!contactSession && !(await chrome.storage.local.get('autoPopupMainConverastionId')).autoPopupMainConverastionId) {
     await chrome.storage.local.set({ autoPopupMainConverastionId: data.body.conversation.conversationId });
   }
-  if (correspondents[0]?.extensionNumber) {
+  if (correspondents[0]?.extensionNumber && !(data.body.triggerType === 'auto' && correspondents.length > 1)) {
     showNotification({ level: 'warning', message: 'Extension numbers cannot be logged', ttl: 3000 });
     return acknowledge();
   }
-  const isAutoLogSMS = userSettings?.autoLogSMS?.value ?? false;
-  const isAutoLogVoicemail = userSettings?.autoLogVoicemail?.value ?? false;
-  const isAutoLogInboundFax = userSettings?.autoLogInboundFax?.value ?? false;
-  const isAutoLogOutboundFax = userSettings?.autoLogOutboundFax?.value ?? false;
-
   const messageAutoPopup = userCore.getSMSPopSetting(userSettings).value;
-  const messageLogPrefId = messageKey(contactSession ?? null, 'rc-crm-conversation-pref-' + data.body.conversation.conversationLogId);
-  const existingConversationLogPref = await chrome.storage.local.get(messageLogPrefId) as UnknownRecord;
-  if (!await current()) return acknowledge();
   let getContactMatchResult: any = null;
   // Case: auto log
   if (data.body.triggerType === 'auto' && !messageAutoPopup) {
+    const logInfo = { ...data.body.conversation };
+    delete logInfo.selectedMessageIds;
+    const eligibleSettings = async () => {
+      const latest = await chrome.storage.local.get('userSettings');
+      return await current() && isConversationAutoLogEnabled(data.body.conversation, latest.userSettings)
+        && !userCore.getSMSPopSetting(latest.userSettings).value ? latest.userSettings : null;
+    };
+    const conflictFor = (contactInfo: UnknownRecord[]) => getLogConflictInfo({
+      platform,
+      isAutoLog: true,
+      contactInfo,
+      logType: 'messageLog',
+      direction: '',
+      isVoicemail: data.body.conversation.type === 'VoiceMail',
+      isFax: data.body.conversation.type === 'Fax'
+    });
     // Case: group SMS
     if (correspondents.length > 1) {
       // Group auto-log is only supported for SMS conversations
@@ -145,18 +148,20 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
         showNotification({ level: 'warning', message: 'Group messages of this type are not supported for auto log. Please log manually.', ttl: 3000 });
         return acknowledge();
       }
-      if (isAutoLogSMS) {
+      if (isConversationAutoLogEnabled(data.body.conversation, userSettings)) {
         // Resolve every correspondent independently. Ambiguous (multiple matches) or unmatched
         // (unknown contact) members are handled per the beta auto-log preferences instead of
         // blocking the whole group. Members that can't be resolved are skipped (default) and
         // reported afterwards so the resolvable members still get logged.
-        const unknownContactPreference = userCore.getUnknownContactPreferenceSetting(userSettings).value;
-        const multipleContactsPreference = userCore.getMultipleContactsPreferenceSetting(userSettings).value;
         let groupRequireManualDisposition = false;
         let skippedMemberCount = 0;
         let missingCreatedDateCount = 0;
         for (const correspondent of correspondents) {
-          if (!await current()) return acknowledge();
+          if (!await eligibleSettings()) return acknowledge();
+          if (correspondent.extensionNumber) {
+            skippedMemberCount++;
+            continue;
+          }
           const match = await contactCore.getContact({
             contactSession,
             serverUrl: manifest.serverUrl,
@@ -168,26 +173,21 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
             continue;
           }
           const contactInfo = match.contactInfo ?? [];
-          const conflictInfo = await getLogConflictInfo({
-            platform,
-            isAutoLog: isAutoLogSMS,
-            contactInfo,
-            logType: 'messageLog',
-            direction: '',
-            isVoicemail: false,
-            isFax: false
-          });
-          const existingContacts = contactInfo.filter(c => !c.isNewContact);
+          let conflictInfo = await conflictFor(contactInfo);
+          const { conflictType } = conflictInfo;
+          const resolutionSettings = await eligibleSettings();
+          if (!resolutionSettings) return acknowledge();
+          const existingContacts = contactInfo.filter(c => !c.isNewContact && c.id !== 'createNewContact');
           let defaultingContact = existingContacts.find(c => c.toNumberEntity) ?? existingContacts[0];
           // Sub-case: no matching contact for this member
           if (conflictInfo.conflictType === CONSTANTS.UNKNOWN_CONTACT_CONFLICT_TYPE) {
-            if (unknownContactPreference === 'createNewPlaceholderContact') {
+            if (userCore.getUnknownContactPreferenceSetting(resolutionSettings).value === 'createNewPlaceholderContact') {
               defaultingContact = await createAutoLogPlaceholderContact({
                 contactSession,
                 platformName,
                 manifest,
                 platform,
-                userSettings,
+                userSettings: resolutionSettings,
                 phoneNumber: correspondent.phoneNumber,
                 correspondentName: correspondent.name,
                 contactInfo,
@@ -204,7 +204,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
           else if (conflictInfo.conflictType === CONSTANTS.MULTIPLE_CONTACTS_CONFLICT_TYPE) {
             const resolution = resolveMultipleContactsByPreference({
               contactInfo,
-              preference: multipleContactsPreference,
+              preference: userCore.getMultipleContactsPreferenceSetting(resolutionSettings).value,
             });
             if (resolution.missingCreatedDate) {
               missingCreatedDateCount++;
@@ -216,15 +216,23 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
             }
             defaultingContact = resolution.contact;
           }
+          if (contactSession && conflictInfo.hasConflict && defaultingContact?.additionalInfo) {
+            conflictInfo = await conflictFor([defaultingContact]);
+          }
           if (conflictInfo.requireManualDisposition) {
             groupRequireManualDisposition = true;
           }
-          if (!await current()) return acknowledge();
+          const latest = await eligibleSettings();
+          if (!latest) return acknowledge();
+          if (!conflictPolicyUnchanged(conflictType, resolutionSettings, latest)) {
+            skippedMemberCount++;
+            continue;
+          }
           await logCore.addLog({
             ...submission,
             serverUrl: manifest.serverUrl,
             logType: 'Message',
-            logInfo: data.body.conversation,
+            logInfo,
             isMain: true,
             note: '',
             additionalSubmission: conflictInfo.autoSelectAdditionalSubmission,
@@ -234,7 +242,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
             contactPhoneNumber: correspondent.phoneNumber
           });
         }
-        if (!await current()) return acknowledge();
+        if (!await eligibleSettings()) return acknowledge();
         if (missingCreatedDateCount > 0) {
           showNotification({ level: 'warning', message: earliestCreatedMissingFieldMessage('Group message'), ttl: 5000 });
         }
@@ -247,33 +255,28 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
       }
       return acknowledge();
     }
-    // Sub-case: has existing pref setup, log directly
-    if (existingConversationLogPref[messageLogPrefId]) {
-      // auto log - has existing pref
-      if (!await current()) return acknowledge();
+    if (!isConversationAutoLogEnabled(data.body.conversation, userSettings)) return acknowledge();
+    const messageLogPrefId = messageKey(contactSession ?? null, 'rc-crm-conversation-pref-' + data.body.conversation.conversationLogId);
+    const existingConversationLogPref = await chrome.storage.local.get(messageLogPrefId) as UnknownRecord;
+    if (!await eligibleSettings()) return acknowledge();
+    const saved = existingConversationLogPref[messageLogPrefId];
+    if (saved?.contact?.id && saved.contact.id !== 'createNewContact') {
       await logCore.addLog({
         ...submission,
         serverUrl: manifest.serverUrl,
         logType: 'Message',
-        logInfo: data.body.conversation,
+        logInfo,
         isMain: true,
         note: '',
-        additionalSubmission: existingConversationLogPref[messageLogPrefId].additionalSubmission,
-        contactId: existingConversationLogPref[messageLogPrefId].contact.id,
-        contactType: existingConversationLogPref[messageLogPrefId].contact.type,
-        contactName: existingConversationLogPref[messageLogPrefId].contact.name,
+        additionalSubmission: saved.additionalSubmission,
+        contactId: saved.contact.id,
+        contactType: saved.contact.type,
+        contactName: saved.contact.name,
       });
       return acknowledge();
     }
     else {
       const correspondent = correspondents[0] ?? {};
-      const shouldAutoLog = isConversationAutoLogEnabled({
-        conversation: data.body.conversation,
-        isAutoLogSMS,
-        isAutoLogVoicemail,
-        isAutoLogInboundFax,
-        isAutoLogOutboundFax,
-      });
       const match = await contactCore.getContact({
         contactSession,
         serverUrl: manifest.serverUrl,
@@ -285,28 +288,19 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
       }
       getContactMatchResult = match.contactInfo;
       const matchedContacts = Array.isArray(getContactMatchResult) ? getContactMatchResult : [];
-      const getLogConflictInfoResult = await getLogConflictInfo({
-        platform,
-        isAutoLog: shouldAutoLog,
-        contactInfo: getContactMatchResult,
-        logType: 'messageLog',
-        direction: '',
-        isVoicemail: data.body.conversation.type === 'VoiceMail',
-        isFax: data.body.conversation.type === 'Fax'
-      });
-      let hasConflict = getLogConflictInfoResult.hasConflict;
-      const autoSelectAdditionalSubmission = getLogConflictInfoResult.autoSelectAdditionalSubmission;
-      const requireManualDisposition = getLogConflictInfoResult.requireManualDisposition;
-      let defaultingContact = matchedContacts[0] ?? null;
+      let { hasConflict, conflictType, autoSelectAdditionalSubmission, requireManualDisposition } = await conflictFor(getContactMatchResult);
+      let defaultingContact = contactSession ? matchedContacts.find(c => !c.isNewContact && c.id !== 'createNewContact') : matchedContacts[0] ?? null;
       let autoLogSkipMessage: string | null = null;
-      if (shouldAutoLog && hasConflict) {
-        if (getLogConflictInfoResult.conflictType === CONSTANTS.UNKNOWN_CONTACT_CONFLICT_TYPE && userCore.getUnknownContactPreferenceSetting(userSettings).value === 'createNewPlaceholderContact') {
+      const resolutionSettings = await eligibleSettings();
+      if (!resolutionSettings) return acknowledge();
+      if (hasConflict) {
+        if (conflictType === CONSTANTS.UNKNOWN_CONTACT_CONFLICT_TYPE && userCore.getUnknownContactPreferenceSetting(resolutionSettings).value === 'createNewPlaceholderContact') {
           defaultingContact = await createAutoLogPlaceholderContact({
             contactSession,
             platformName,
             manifest,
             platform,
-            userSettings,
+            userSettings: resolutionSettings,
             phoneNumber: correspondent.phoneNumber,
             correspondentName: correspondent.name,
             contactInfo: matchedContacts,
@@ -316,10 +310,10 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
           }
           hasConflict = false;
         }
-        else if (getLogConflictInfoResult.conflictType === CONSTANTS.MULTIPLE_CONTACTS_CONFLICT_TYPE) {
+        else if (conflictType === CONSTANTS.MULTIPLE_CONTACTS_CONFLICT_TYPE) {
           const resolution = resolveMultipleContactsByPreference({
             contactInfo: matchedContacts,
-            preference: userCore.getMultipleContactsPreferenceSetting(userSettings).value,
+            preference: userCore.getMultipleContactsPreferenceSetting(resolutionSettings).value,
           });
           if (resolution.missingCreatedDate) {
             autoLogSkipMessage = earliestCreatedMissingFieldMessage(unresolvedMessageLabel(data.body.conversation.type));
@@ -329,43 +323,45 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
             hasConflict = false;
           }
         }
+        if (contactSession && !hasConflict && defaultingContact?.additionalInfo) {
+          ({ autoSelectAdditionalSubmission, requireManualDisposition } = await conflictFor([defaultingContact]));
+        }
       }
-      if (shouldAutoLog) {
-        if (hasConflict) {
-          if (autoLogSkipMessage) {
-            showNotification({ level: 'warning', message: autoLogSkipMessage, ttl: 5000 });
-          }
-          else {
-            const conflictLog = {
-              type: 'Message',
-              id: data.body.conversation.conversationId,
-              direction: '',
-              contactInfo: getContactMatchResult ?? [],
-              date: moment(data.body.conversation.messages[0].creationTime).format('MM/DD/YYYY')
-            };
-            const conflictContent = logCore.getConflictContentFromUnresolvedLog(conflictLog);
-            showNotification({ level: 'warning', message: `${unresolvedMessageLabel(data.body.conversation.type)} not logged. ${conflictContent.description}.`, ttl: 5000 });
-          }
+      if (hasConflict) {
+        if (autoLogSkipMessage) {
+          showNotification({ level: 'warning', message: autoLogSkipMessage, ttl: 5000 });
         }
         else {
-          if (!await current()) return acknowledge();
-          await logCore.addLog({
-            ...submission,
-            serverUrl: manifest.serverUrl,
-            logType: 'Message',
-            logInfo: data.body.conversation,
-            isMain: true,
-            note: '',
-            additionalSubmission: autoSelectAdditionalSubmission,
-            contactId: defaultingContact?.id,
-            contactType: defaultingContact?.type,
-            contactName: defaultingContact?.name,
-          });
+          const conflictLog = {
+            type: 'Message',
+            id: data.body.conversation.conversationId,
+            direction: '',
+            contactInfo: getContactMatchResult ?? [],
+            date: moment(data.body.conversation.messages[0].creationTime).format('MM/DD/YYYY')
+          };
+          const conflictContent = logCore.getConflictContentFromUnresolvedLog(conflictLog);
+          showNotification({ level: 'warning', message: `${unresolvedMessageLabel(data.body.conversation.type)} not logged. ${conflictContent.description}.`, ttl: 5000 });
         }
-        if (!await current()) return acknowledge();
-        if (requireManualDisposition) {
-          showNotification({ level: 'warning', message: 'Manual disposition might be needed. Please edit logged message to disposition.', ttl: 5000 });
-        }
+      }
+      else {
+        const latest = await eligibleSettings();
+        if (!latest || !conflictPolicyUnchanged(conflictType, resolutionSettings, latest)) return acknowledge();
+        await logCore.addLog({
+          ...submission,
+          serverUrl: manifest.serverUrl,
+          logType: 'Message',
+          logInfo,
+          isMain: true,
+          note: '',
+          additionalSubmission: autoSelectAdditionalSubmission,
+          contactId: defaultingContact?.id,
+          contactType: defaultingContact?.type,
+          contactName: defaultingContact?.name,
+        });
+      }
+      if (!await eligibleSettings()) return acknowledge();
+      if (requireManualDisposition) {
+        showNotification({ level: 'warning', message: 'Manual disposition might be needed. Please edit logged message to disposition.', ttl: 5000 });
       }
     }
   }

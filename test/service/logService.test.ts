@@ -412,6 +412,52 @@ describe('Bullhorn UIF sync', () => {
     expect(getRcAccessToken).not.toHaveBeenCalled();
   });
 
+  const retroOptions = { manifest: uif.manifest, platformName: 'bullhorn', platform: uif.platform };
+  const candidate = { sessionId: 's1', telephonySessionId: 't1', direction: 'Inbound', from: { phoneNumber: '1234567890' } };
+
+  it('does not scan when suppressed or when the scheduled session was replaced', async () => {
+    const service = await loadLogService();
+    vi.mocked(userCore.getAutoLogCallSetting).mockReturnValueOnce({ value: false, readOnly: true, readOnlyReason: '' });
+    await service.retroAutoCallLog(retroOptions);
+    await service.retroAutoCallLog({ ...retroOptions, callSession: { ...uif.session, id: 'old' } });
+    expect(RCAdapter.getUnloggedCalls).not.toHaveBeenCalled();
+  });
+
+  it('abandons retro work after a session switch during contact lookup', async () => {
+    const service = await loadLogService();
+    vi.mocked(RCAdapter.getUnloggedCalls!).mockResolvedValueOnce({ calls: [candidate], hasMore: false });
+    vi.mocked(contactCore.getContact).mockImplementationOnce(async () => {
+      seedStorage({ bullhornUifSession: { ...uif.session, id: 'B' } });
+      return { matched: true, contactInfo: [{ id: 701 }] };
+    });
+    await service.retroAutoCallLog(retroOptions);
+    expect(contactCore.getContact).toHaveBeenCalled();
+    expect(logCore.getCachedNote).not.toHaveBeenCalled();
+    expect(logCore.addLog).not.toHaveBeenCalled();
+  });
+
+  it('skips filtered candidates and stops after ten confirmed retro creates', async () => {
+    const service = await loadLogService();
+    const calls = [
+      { ...candidate, from: { phoneNumber: '101' } },
+      { ...candidate, result: 'Missed', queueCall: true },
+      { ...candidate, sessionId: 't1' },
+      ...Array.from({ length: 13 }, (_, i) => ({ ...candidate, sessionId: 'call-' + i, telephonySessionId: 'tel-' + i })),
+    ];
+    vi.mocked(RCAdapter.getUnloggedCalls!).mockResolvedValueOnce({ calls, hasMore: true });
+    for (let i = 0; i < 12; i++) {
+      vi.mocked(contactCore.getContact).mockResolvedValueOnce({ matched: true, contactInfo: [{ id: 'createNewContact' }, { id: 701 }] });
+      vi.mocked(logUtil.getLogConflictInfo).mockResolvedValueOnce({ hasConflict: false, autoSelectAdditionalSubmission: {} });
+      vi.mocked(logCore.getLog).mockResolvedValueOnce({ successful: true, callLogs: [{ sessionId: 'call-' + i, matched: i === 0 }] });
+      if (i) vi.mocked(logCore.addLog).mockResolvedValueOnce(i !== 1);
+    }
+    await service.retroAutoCallLog(retroOptions);
+    expect(RCAdapter.getUnloggedCalls).toHaveBeenCalledExactlyOnceWith(50, 1);
+    expect(logCore.addLog).toHaveBeenCalledTimes(11);
+    expect(logCore.addLog).toHaveBeenLastCalledWith(expect.objectContaining({ logInfo: calls[14], contactId: 701 }));
+    expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('10 call(s)') }));
+  });
+
   it('does not count or disposition a rejected retro create', async () => {
     const service = await loadLogService();
     vi.mocked(RCAdapter.getUnloggedCalls!).mockResolvedValueOnce({ calls: [
