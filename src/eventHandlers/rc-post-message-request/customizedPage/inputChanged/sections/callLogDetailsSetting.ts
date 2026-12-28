@@ -20,13 +20,13 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
   void data;
   void manifest;
   void platformInfo;
-  const { adminSettings, bindPage } = await openAdminForm(platformName, platform);
+  const { adminSettings, bindPage, binding } = await openAdminForm(platformName, platform);
   const { userPermissions } = await chrome.storage.local.get({ userPermissions: {} }) as { userPermissions: UnknownRecord };
   let serverSideLoggingSubscribed = adminSettings?.userSettings?.serverSideLogging?.enable ?? false;
   if (serverSideLoggingSubscribed) {
     window.postMessage({ type: 'rc-log-modal-loading-on' }, '*');
     try {
-      const serverSideLogging = await adminCore.getServerSideLogging({ platform });
+      const serverSideLogging = await adminCore.getServerSideLogging({ platform, ...(binding && { binding }) });
       serverSideLoggingSubscribed = serverSideLogging?.subscribed ?? false;
     } catch (error) {
       console.error('Error getting server side logging:', error);

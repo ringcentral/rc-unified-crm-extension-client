@@ -10,7 +10,7 @@ import embeddableServices from '../service/embeddableServices';
 import authPage from '../components/authPage';
 import managedOAuthSetupPage from '../components/managedOAuthSetupPage';
 import managedOAuthMissingPage from '../components/managedOAuthMissingPage';
-import { finishUif, resetUif, restoreUif, uifOrigin, logoutUif } from '../service/bullhornAuth';
+import { captureContactSession, finishUif, resetUif, restoreUif, uifOrigin, logoutUif } from '../service/bullhornAuth';
 import { tryConnectToBullhorn, scheduleUifHeartbeat } from '../misc/bullhorn';
 import { t } from '../i18n';
 import { getMergedPluginConfigFromFormData, getPluginConfigurePageRender } from '../components/pluginConfigurePage';
@@ -503,7 +503,13 @@ async function unAuthorize({ serverUrl, isShowNotification = true, platform }: U
     const origin = uifOrigin(platform?.name ?? '', platform);
     if (origin) {
         scheduleUifHeartbeat();
-        await logoutUif(origin, isShowNotification);
+        const binding = await captureContactSession(origin);
+        if (binding.id && platform.serverSideLogging) {
+            await userCore.updateSSCLToken({ binding, platform, token: '' }).catch(() => {
+                showNotification({ level: 'warning', message: 'Could not clear Bullhorn logging credentials.' });
+            });
+        }
+        if (!await logoutUif(origin, isShowNotification, binding.id)) return;
         setAuth(false);
         trackCrmLogout();
         return;

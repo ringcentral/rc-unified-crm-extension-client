@@ -52,9 +52,14 @@ async function send(binding: ContactSession, method: string, path: string, body?
     const unauthorized = response.status === 400 && ['Please go to Settings and authorize CRM platform', 'Invalid JWT token'].includes(text.trim());
     const data = unauthorized ? {} : JSON.parse(text);
     const revoked = unauthorized || (response.status === 401 && data?.errorCode === 'CRM_SESSION_REVOKED')
-      || (response.status === 200 && data?.successful === false && data.errorCode === 'CRM_SESSION_INVALID');
+      || (response.status === 200 && data?.successful === false && ['CRM_SESSION_INVALID', 'SESSION_INVALID'].includes(data.errorCode));
     return await completeUif(binding, sent, response, revoked, () => {
       if (revoked) throw new Error('Expired session');
+      if (method === 'POST' && path === '/callLog' && data?.successful === false
+        && data.returnMessage?.message?.startsWith('Existing log for session')) {
+        showNotification({ level: 'warning', message: data.returnMessage.message });
+        return { alreadyLogged: true };
+      }
       const ok = data?.successful === true && validate(data);
       const notice = data?.returnMessage;
       if (notice?.message && (ok || notice.messageType === 'warning')) {
@@ -116,14 +121,18 @@ export async function createCall(binding: ContactSession, input: Fields) {
   const resolved = await resolveVoicemailRecording(call);
   const logInfo = { id, sessionId, telephonySessionId, source, isConferenceCall, action, direction, from, to, startTime, duration,
     result, customSubject: subject || call.customSubject, recording: link ? { link } : undefined, voicemail, accountId, legs, ringcx };
+  const additionalSubmission = submission({ ...state.rcAdditionalSubmission, ...input.additionalSubmission });
+  if (!additionalSubmission.noteActions && ['Inbound', 'Outbound'].includes(direction)) {
+    additionalSubmission.noteActions = state.userSettings?.['bullhorn' + direction + 'CallNoteAction']?.value || direction + ' Call';
+  }
   const saved = await send(binding, 'POST', '/callLog', {
     logInfo, contactId, contactName, contactType, note, aiNote, transcript, activityCompletionReady, overridingFormat,
-    additionalSubmission: submission({ ...state.rcAdditionalSubmission, ...input.additionalSubmission }),
+    additionalSubmission,
     voicemailLink: input.voicemailLink ?? resolved.voicemailLink,
     voicemailMessageId: input.voicemailMessageId ?? resolved.voicemailMessageId, ...await identity(),
   }, data => validId(data.logId), input.isShowNotification !== false);
   if (!await contactSessionCurrent(binding)) return false;
-  if (saved) {
+  if (saved && !saved.alreadyLogged) {
     await chrome.storage.local.set({ [callKey({ callSession: binding }, 'rc-crm-call-log-' + sessionId)]:
       { contact: { id: contactId }, logId: saved.logId } });
     if (!await contactSessionCurrent(binding)) return false;

@@ -1,3 +1,4 @@
+import { handleLogging } from '../../../../service/bullhornLoggingForms';
 import adminCore from '../../../../core/admin';
 import userCore from '../../../../core/user';
 import { showNotification } from '../../../../lib/util';
@@ -22,6 +23,7 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
   void platformInfo;
   void platformName;
   responseMessage(data.requestId, { data: 'ok' }); // Response to widget to avoid timeout error
+  if (await handleLogging('save', platformName, platform, data?.body?.button?.formData)) return;
   window.postMessage({ type: 'rc-log-modal-loading-on' }, '*');
   const { adminSettings } = await chrome.storage.local.get('adminSettings') as { adminSettings: UnknownRecord };
   adminSettings.userSettings.serverSideLogging =

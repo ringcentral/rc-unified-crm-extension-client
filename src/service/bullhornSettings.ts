@@ -1,8 +1,11 @@
-import { getRcAccessToken } from '../lib/util';
+import { getRcAccessToken, showNotification } from '../lib/util';
 import { assertLatestRead, type SettingsRead, completeUif, preloadUif, removedSettingIds, request, withCurrentSession, type ContactSession } from './bullhornAuth';
+import { getManifest } from './manifestService';
+import { accountId, logging, LoggingAuthorizationError } from './bullhornLogging';
 
 type Settings = Record<string, Record<string, any>>;
-type Policy = { userSettings: Settings };
+type Mapping = { crmUserId: string; rcExtensionId: string[]; rcxAgentId: string[] };
+type Policy = { userSettings: Settings; userMappings?: Mapping[] };
 const invalid = () => new Error('Invalid Bullhorn response');
 
 function record(value: unknown): value is Record<string, any> {
@@ -17,7 +20,15 @@ function settings(value: unknown): Settings {
 
 function envelope(value: unknown): Policy {
   if (!record(value) || value.successful === false || value.error != null) throw invalid();
-  return { userSettings: settings(value.userSettings) };
+  const policy: Policy = { userSettings: settings(value.userSettings) };
+  if (value.userMappings != null) {
+    if (!Array.isArray(value.userMappings)) throw invalid();
+    policy.userMappings = value.userMappings.map(({ crmUserId, rcExtensionId, rcxAgentId = [] }) => {
+      if (!crmUserId || !Array.isArray(rcExtensionId) || !Array.isArray(rcxAgentId)) throw invalid();
+      return { crmUserId: String(crmUserId), rcExtensionId: rcExtensionId.map(String), rcxAgentId: rcxAgentId.map(String) };
+    });
+  }
+  return policy;
 }
 
 export function preloadSettings(origin: string) {
@@ -33,14 +44,14 @@ class PreferenceDenied extends Error {}
 
 async function send<T>(binding: ContactSession, path: string, decode: (text: string, response: Response) => T,
   body?: object, apply?: (value: T) => Record<string, unknown>, readMarker?: SettingsRead, projectionId?: string): Promise<T> {
-  const admin = path === '/admin/settings';
+  const admin = path.startsWith('/admin/');
   const { pending, sent } = await withCurrentSession(binding, async session => {
     if (projectionId) {
       const { bullhornProjection } = await chrome.storage.local.get('bullhornProjection');
       if (!record(bullhornProjection) || bullhornProjection.id !== projectionId) throw new Error('Bullhorn settings changed');
     }
     const headers: Record<string, string> = {};
-    const sent = admin && body ? '' : session.token;
+    const sent = path === '/admin/settings' && body ? '' : session.token;
     if (sent) headers.Authorization = 'Bearer ' + sent;
     if (admin) {
       const rc = getRcAccessToken();
@@ -64,9 +75,14 @@ async function send<T>(binding: ContactSession, path: string, decode: (text: str
       }, '*');
     });
   }
+  const errorCode = text.trim().startsWith('{') ? JSON.parse(text)?.errorCode : undefined;
   const revoked = !!sent && ((response.status === 400 && text.trim() === 'Please go to Settings and authorize CRM platform')
-    || (response.status === 401 && !admin && JSON.parse(text)?.errorCode === 'CRM_SESSION_REVOKED'));
-  return completeUif(binding, sent, response, revoked, () => decode(text, response), apply, readMarker);
+    || (response.status === 401 && errorCode === 'CRM_SESSION_REVOKED')
+    || (response.status === 200 && ['CRM_SESSION_INVALID', 'SESSION_INVALID'].includes(errorCode)));
+  return completeUif(binding, sent, response, revoked, () => {
+    if (revoked) throw invalid();
+    return decode(text, response);
+  }, apply, readMarker);
 }
 
 export function readPolicy(binding: ContactSession) {
@@ -74,11 +90,37 @@ export function readPolicy(binding: ContactSession) {
     adminSettings => ({ adminSettings, isAdmin: true }), { key: 'bullhornPolicyRead', id: crypto.randomUUID() });
 }
 
-export async function savePolicy(binding: ContactSession, userSettings: Settings) {
+export async function savePolicy(binding: ContactSession, userSettings: Settings, userMappings?: Mapping[]) {
   await send(binding, '/admin/settings', text => {
     if (text.trim() !== 'Admin settings updated') throw invalid();
-  }, { adminSettings: { userSettings: settings(userSettings) } });
+  }, { adminSettings: { userSettings: settings(userSettings), userMappings } });
   return readPolicy(binding);
+}
+
+export function loggingCredentials(binding: ContactSession, account: string, form?: Record<string, any>) {
+  const path = '/admin/serverLoggingSettings?' + new URLSearchParams({ rcAccountId: account });
+  const body = form && { additionalFieldValues: { apiUsername: form.apiUsername ?? '', apiPassword: form.apiPassword ?? '' } };
+  return send(binding, path, text => {
+    const result = JSON.parse(text);
+    if (!form) {
+      if (result?.successful === false || typeof result?.apiUsername !== 'string' || typeof result.apiPassword !== 'string') throw invalid();
+      return { apiUsername: result.apiUsername, apiPassword: result.apiPassword };
+    }
+    const notice = result?.returnMessage;
+    if (result?.successful !== true || !notice?.message || notice.messageType !== 'success') {
+      if (notice?.message) showNotification({ level: 'warning', message: notice.message, ttl: notice.ttl });
+      throw invalid();
+    }
+  }, body);
+}
+
+export function mappingRows(binding: ContactSession, rcExtensionList: object[], reset: boolean) {
+  return send(binding, reset ? '/admin/reinitializeUserMapping' : '/admin/userMapping', text => {
+    const rows = JSON.parse(text);
+    if (!Array.isArray(rows) || rows.some(row => !row?.crmUser?.id || !Array.isArray(row.rcUser)
+      || row.rcUser.some(user => !user?.extensionId))) throw invalid();
+    return rows as Record<string, any>[];
+  }, { rcExtensionList });
 }
 
 export function readOptions(binding: ContactSession, keys: string[], forceRefresh: boolean) {
@@ -122,6 +164,40 @@ function mirrorFormats(settingsMap: Settings, removed: string[]) {
   return userSettings;
 }
 
+export async function rememberTrialCoverage(binding: ContactSession, account: string, confirmed: boolean) {
+  await withCurrentSession(binding, async session => {
+    if ((session.account ?? session.logging?.account) !== account || account !== await accountId(binding)) throw invalid();
+    const { bullhornProjection } = await chrome.storage.local.get('bullhornProjection');
+    const projection = record(bullhornProjection) ? bullhornProjection : { id: null, removedIds: [] };
+    const { id, owner, origin } = binding;
+    // Supersede reads started before reconciliation, even if the following policy write fails.
+    await chrome.storage.local.set({
+      bullhornPreferenceRead: null,
+      bullhornProjection: { ...projection, trial: { id, owner, origin, account, confirmed, unresolved: false } },
+    });
+  });
+}
+
+async function trialCoverage(binding: ContactSession, marker: SettingsRead) {
+  // Admin editing permission can be denied independently of an active subscription.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const platform = (await getManifest() as Record<string, any>)?.platforms?.bullhorn;
+      if (!platform?.serverSideLogging) throw invalid();
+      const status = await logging(binding, platform, 'subscription');
+      return status.subscribed && !status.subscribedByOtherAdmin && status.subscriptionLevel === 'User';
+    } catch (error) {
+      await withCurrentSession(binding, async () => assertLatestRead(marker));
+      if (!attempt) showNotification({ level: 'warning', message: 'Could not verify Bullhorn trial coverage. Check logging settings if this persists.' });
+      // A logging 401 has already exhausted the one permitted reauthorization.
+      if (attempt || error instanceof LoggingAuthorizationError) break;
+      await new Promise(resolve => setTimeout(resolve, 250));
+      await withCurrentSession(binding, async () => assertLatestRead(marker));
+    }
+  }
+  return undefined;
+}
+
 export async function syncPreferences(binding: ContactSession, changed: Settings = {}, remove: string[] = [],
   derived: (userSettings: Settings, updates: Settings) => object = () => ({}), preferenceRead: string = crypto.randomUUID(),
   onSave?: (saved: boolean) => void) {
@@ -156,11 +232,15 @@ export async function syncPreferences(binding: ContactSession, changed: Settings
     }
   }
   const marker = { key: 'bullhornPreferenceRead', id: preferenceRead } as const;
+  const trial = (map: Settings) => map.serverSideLogging?.enable && map.serverSideLogging.loggingLevel === 'User';
+  const projectionChanges = (result: { userSettings: Settings }) => ({
+    ...result, ...derived(result.userSettings, posted ? updates : {}),
+  });
   const snapshot = await send(binding, '/user/settings', (text, response) => {
     const map = settings(JSON.parse(text));
     const removedIds = removedSettingIds(response, map);
     return { userSettings: mirrorFormats(map, removedIds), bullhornProjection: { removedIds, id: preferenceRead } };
-  }, undefined, result => ({ ...result, ...derived(result.userSettings, posted ? updates : {}) }), marker)
+  }, undefined, result => trial(result.userSettings) ? {} : projectionChanges(result), marker)
     .catch(async error => {
       // Keep the previous display together but disable writes until a valid read.
       await withCurrentSession(binding, async () => {
@@ -171,6 +251,26 @@ export async function syncPreferences(binding: ContactSession, changed: Settings
       throw error;
     });
   const { userSettings, bullhornProjection } = snapshot;
+  if (trial(userSettings)) {
+    // Shared policy has no subscriber ID. Project coverage locally for every auto-log consumer.
+    const covered = await trialCoverage(binding, marker);
+    await withCurrentSession(binding, async session => {
+      await assertLatestRead(marker);
+      const account = session.account ?? session.logging?.account;
+      if (account && account !== await accountId(binding)) throw invalid();
+      const latest = await chrome.storage.local.get('bullhornProjection') as Record<string, any>;
+      const prior = latest.bullhornProjection?.trial;
+      const sameSession = prior?.id === binding.id && prior.owner === binding.owner
+        && prior.origin === binding.origin && prior.account === account;
+      const confirmed = covered ?? (sameSession ? prior.confirmed : undefined);
+      userSettings.serverSideLogging.enable = confirmed === true;
+      // Local only. Shared policy retains the aggregate without caller-specific fields.
+      userSettings.serverSideLogging.bullhornTrialCovered = confirmed === true;
+      const { id, owner, origin } = binding;
+      const trial = { id, owner, origin, account, confirmed, unresolved: covered === undefined };
+      await chrome.storage.local.set({ ...projectionChanges(snapshot), bullhornProjection: { ...bullhornProjection, trial } });
+    });
+  }
   const confirmed = (id: string) => editable(id) && !bullhornProjection.removedIds.includes(id) && !locked(userSettings[id]);
   onSave?.(posted && remove.every(confirmed) && Object.entries(changed).every(([id, entry]) =>
     confirmed(id) && (remove.includes(id) || JSON.stringify(entry.value) === JSON.stringify(userSettings[id]?.value))));

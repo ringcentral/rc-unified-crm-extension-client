@@ -1,3 +1,4 @@
+import { handleLogging } from '../../../../../service/bullhornLoggingForms';
 import editUserMappingPage from '../../../../../components/admin/userMappingPage/editUserMappingPage';
 
 type UnknownRecord = Record<string, any>;
@@ -19,6 +20,7 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
   void platformInfo;
   void platformName;
   if (data.body.formData.searchWord) {
+    if (await handleLogging('search', platformName, platform, data.body.formData)) return;
     const editUserMappingPageRender = editUserMappingPage.renderEditUserMappingPage({
       userMapping: data.body.formData.userMapping,
       platformDisplayName: platform.displayName,

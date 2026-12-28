@@ -1,3 +1,4 @@
+import { handleLogging } from '../../../../../service/bullhornLoggingForms';
 import userMappingPage from '../../../../../components/admin/userMappingPage/userMappingPage';
 
 type UnknownRecord = Record<string, any>;
@@ -20,6 +21,7 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
   void platformName;
   // Case: user search in userMappingList
   if (data.body.formData.userSearch) {
+    if (await handleLogging('filter', platformName, platform, data.body.formData)) return;
     const userMappingPageRender = userMappingPage.getUserMappingPageRender({
       userMapping: data.body.formData.allUserMapping,
       platformDisplayName: platform.displayName,

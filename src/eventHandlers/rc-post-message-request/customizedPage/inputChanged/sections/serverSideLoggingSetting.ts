@@ -1,3 +1,4 @@
+import { handleLogging } from '../../../../../service/bullhornLoggingForms';
 import adminCore from '../../../../../core/admin';
 import serverSideLoggingPage from '../../../../../components/admin/serverSideLoggingPage';
 
@@ -16,6 +17,7 @@ function getWidgetFrameWindow(): Window {
 }
 
 export async function onEvent({ data, manifest, platformInfo, platformName, platform }: EventOptions): Promise<void> {
+  if (await handleLogging('open', platformName, platform, data.body.formData)) return;
   void data;
   void manifest;
   void platformInfo;

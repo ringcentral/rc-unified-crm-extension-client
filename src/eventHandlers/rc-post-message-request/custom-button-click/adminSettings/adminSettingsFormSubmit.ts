@@ -1,3 +1,4 @@
+import { replaceSubscription } from '../../../../service/bullhornLogging';
 import { isPolicyForm, resolvePolicyForm, savePolicyForm } from '../../../../service/bullhornAdminForm';
 import { uifOrigin } from '../../../../service/bullhornAuth';
 import adminCore from '../../../../core/admin';
@@ -61,6 +62,13 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
     if (snapshot && binding) {
       await savePolicyForm(snapshot, formData, adminCore.uploadAdminSettings);
       await userCore.refreshUserSettings({ binding });
+      if (id === 'callLogDetailsSettingPage' && platform.serverSideLogging && adminSettings.userSettings.serverSideLogging?.enable) {
+        try {
+          await replaceSubscription(binding, platform);
+        } finally {
+          await userCore.refreshUserSettings({ binding });
+        }
+      }
       responseMessage(data.requestId, { data: 'ok' });
     } else {
       await chrome.storage.local.set({ adminSettings });

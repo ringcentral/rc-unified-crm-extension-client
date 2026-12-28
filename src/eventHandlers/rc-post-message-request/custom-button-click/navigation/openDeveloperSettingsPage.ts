@@ -1,3 +1,4 @@
+import { openAdminForm } from '../../../../service/bullhornAdminForm';
 import developerSettingsPage from '../../../../components/developerSettingsPage';
 
 type UnknownRecord = Record<string, any>;
@@ -21,10 +22,11 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
   void platformName;
   void platform;
   const { isAdmin } = await chrome.storage.local.get('isAdmin') as { isAdmin?: boolean };
+  const { bindPage } = await openAdminForm(platformName, platform);
   const developerSettingsPageRender = developerSettingsPage.getDeveloperSettingsPageRender({ isAdmin });
   getWidgetFrameWindow().postMessage({
     type: 'rc-adapter-register-customized-page',
-    page: developerSettingsPageRender,
+    page: bindPage(developerSettingsPageRender),
   });
   getWidgetFrameWindow().postMessage({
     type: 'rc-adapter-navigate-to',

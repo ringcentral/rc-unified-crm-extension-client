@@ -801,6 +801,23 @@ describe('Bullhorn UIF calls', () => {
     additionalSubmission: { noteActions: 'Call', adminAssignedUserToken: 'private' } };
   const fields = { extensionNumber: '101', hashedExtensionId: 'hash-1' };
 
+  it.each([['Inbound', 'Incoming'], ['Outbound', 'Outbound Call']])('uses the %s action when an overlapping call has no explicit selection', async (direction, action) => {
+    const core = await loadLogCore();
+    seedStorage({ userSettings: { bullhornInboundCallNoteAction: { value: 'Incoming' } } });
+    http.mockResolvedValueOnce(Response.json({ successful: true, logId: 701 }));
+    await core.addLog({ ...options, logInfo: { ...call, direction }, additionalSubmission: {} });
+    expect(JSON.parse(String(http.mock.calls[0][1].body)).additionalSubmission.noteActions).toBe(action);
+  });
+
+  it('treats an existing server-side Note as logged and requests a match without another create', async () => {
+    const core = await loadLogCore();
+    http.mockResolvedValueOnce(Response.json({ successful: false,
+      returnMessage: { messageType: 'warning', message: 'Existing log for session s1' } }));
+    expect(await core.addLog(options)).toBe(true);
+    expect(http).toHaveBeenCalledTimes(1);
+    expect(getWidgetPostMessages()).toContainEqual({ message: { type: 'rc-adapter-trigger-call-logger-match', sessionIds: ['s1'] }, targetOrigin: '*' });
+  });
+
   it('creates, rotates, reads ordered batches including repeats and edits without RC credentials', async () => {
     const core = await loadLogCore();
     const ids = ['s1', 's2', 's1', 's 4', 's&5', 's6'];

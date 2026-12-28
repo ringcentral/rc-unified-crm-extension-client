@@ -1,3 +1,4 @@
+import { handleLogging } from '../../../../service/bullhornLoggingForms';
 import adminCore from '../../../../core/admin';
 import userCore from '../../../../core/user';
 import { showNotification } from '../../../../lib/util';
@@ -18,6 +19,7 @@ function getWidgetFrameWindow(): Window {
 }
 
 export async function onEvent({ data, manifest, platformInfo, platformName, platform }: EventOptions): Promise<void> {
+  if (await handleLogging('exclude', platformName, platform, data?.body?.button?.formData)) return;
   void platformInfo;
   void platformName;
   window.postMessage({ type: 'rc-log-modal-loading-on' }, '*');

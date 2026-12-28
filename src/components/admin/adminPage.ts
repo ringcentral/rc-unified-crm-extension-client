@@ -48,7 +48,7 @@ function getAdminPageRender({ platform, platformName = platform.name }: UnknownR
                             const: "managedOAuth",
                             title: 'Managed OAuth',
                         }] : [],
-                        ...!uif && platform.serverSideLogging ? [{
+                        ...platform.serverSideLogging ? [{
                             const: "serverSideLoggingSetting",
                             title: t('pages.admin.serverSideLogging'),
                         }] : [],

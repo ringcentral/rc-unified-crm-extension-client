@@ -6,6 +6,7 @@ import { getRcAccessToken, refreshRCToken } from '../lib/util';
 import { getManifest as getManifestBase } from '../service/manifestService';
 import { getPlatformInfo } from '../service/platformService';
 import { preloadSettings, syncPreferences } from '../service/bullhornSettings';
+import { logging } from '../service/bullhornLogging';
 import { assertLatestRead, captureContactSession, contactSessionCurrent, selectedUif, uifOrigin, withCurrentSession } from '../service/bullhornAuth';
 import adminCore from './admin';
 import embeddableServices from '../service/embeddableServices';
@@ -140,12 +141,14 @@ async function uploadUserSettings({ serverUrl, userSettings, settingKeysToRemove
     return uploadUserSettingsResponse?.data?.userSettings;
 }
 
-function getEffectiveAutoLogCallValue(userSettings: UnknownRecord, isAdmin: boolean): boolean {
-    const serverSideLoggingEnabled = userSettings?.serverSideLogging?.enable ?? false;
-    const serverSideLoggingEnabledForUser = serverSideLoggingEnabled &&
-        (userSettings?.serverSideLogging?.loggingLevel === 'Account' || isAdmin);
+function serverLoggingCoversUser(userSettings: UnknownRecord, isAdmin: boolean): boolean {
+    const logging = userSettings?.serverSideLogging;
+    return !!logging?.enable && (logging.loggingLevel === 'Account' || isAdmin ||
+        (logging.loggingLevel === 'User' && logging.bullhornTrialCovered === true));
+}
 
-    return (userSettings?.autoLogCall?.value && !serverSideLoggingEnabledForUser) ?? false;
+function getEffectiveAutoLogCallValue(userSettings: UnknownRecord, isAdmin: boolean): boolean {
+    return (userSettings?.autoLogCall?.value && !serverLoggingCoversUser(userSettings, isAdmin)) ?? false;
 }
 
 
@@ -224,8 +227,10 @@ async function refreshUserSettings({ binding, onSave, changedSettings, settingKe
         appointments: appointmentsSupported && getShowAppointmentsTabSetting(userSettings).value,
     }, '*');
     const autoLogMessagesGroupTrigger = (userSettings?.autoLogSMS?.value ?? false) || (userSettings?.autoLogInboundFax?.value ?? false) || (userSettings?.autoLogOutboundFax?.value ?? false) || (userSettings?.autoLogVoicemail?.value ?? false);
-    const isServerSideLoggingEnabledForEndUsers = (userSettings?.serverSideLogging?.enable && userSettings?.serverSideLogging?.loggingLevel === 'Account') ?? false;
-    window.postMessage({ type: 'rc-server-side-logging-enabled', enabled: isServerSideLoggingEnabledForEndUsers }, '*');
+    const serverLoggingCovered = !!userSettings?.serverSideLogging?.enable &&
+        (userSettings.serverSideLogging.loggingLevel === 'Account' ||
+            (!!session && userSettings.serverSideLogging.loggingLevel === 'User'));
+    window.postMessage({ type: 'rc-server-side-logging-enabled', enabled: serverLoggingCovered }, '*');
     if (!isAvoidForceChange) {
         const showAiAssistantWidgetSetting = getShowAiAssistantWidgetSetting(userSettings);
         const autoStartAiAssistantSetting = getAutoStartAiAssistantSetting(userSettings);
@@ -258,7 +263,9 @@ async function refreshUserSettings({ binding, onSave, changedSettings, settingKe
         service
     }, '*');
     // CallLogger ignores auto-log updates until the third-party service is ready.
-    RCAdapter.setAutoLog({ call: getEffectiveAutoLogCallValue(userSettings, isAdmin), message: autoLogMessagesGroupTrigger })
+    const call = session ? !!userSettings?.autoLogCall?.value && !serverLoggingCovered
+        : getEffectiveAutoLogCallValue(userSettings, isAdmin);
+    RCAdapter.setAutoLog({ call, message: autoLogMessagesGroupTrigger });
     if (session) return userSettings;
     // custom tabs
     const reportPageRender = reportPage.getReportsPageRender({ userStats: null, adminStats: null, userSettings });
@@ -279,7 +286,14 @@ async function refreshUserInfo({ serverUrl }: UnknownRecord): Promise<any> {
     return response;
 }
 
-async function updateSSCLToken({ serverUrl, platform, token }: UnknownRecord): Promise<any> {
+async function updateSSCLToken({ serverUrl, platform, token, binding }: UnknownRecord): Promise<any> {
+    const origin = binding?.origin || await selectedUif();
+    if (origin) {
+        if (!platform?.serverSideLogging || (!binding && token === undefined)) return;
+        const session = binding ?? await captureContactSession(origin);
+        if (!binding && token !== '' && !(await syncPreferences(session))?.serverSideLogging?.enable) return;
+        return logging(session, platform, 'update-crm-token', { clear: token === '' });
+    }
     const userSettings = await getUserSettingsOnline({ serverUrl, rcAccessToken: getRcAccessToken() });
     const serverSideLoggingEnabled = userSettings?.serverSideLogging?.enable ?? false;
     if (serverSideLoggingEnabled && token !== undefined) {
@@ -302,8 +316,7 @@ async function updateSSCLToken({ serverUrl, platform, token }: UnknownRecord): P
 }
 
 function getAutoLogCallSetting(userSettings, isAdmin) {
-    const serverSideLoggingEnabled = userSettings?.serverSideLogging?.enable ?? false;
-    if (serverSideLoggingEnabled && (userSettings?.serverSideLogging?.loggingLevel === 'Account' || isAdmin)) {
+    if (serverLoggingCoversUser(userSettings, isAdmin)) {
         return {
             value: getEffectiveAutoLogCallValue(userSettings, isAdmin),
             readOnly: true,

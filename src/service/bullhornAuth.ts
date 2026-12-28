@@ -7,6 +7,8 @@ type Session = {
   owner: string;
   id: string;
   token?: string;
+  account?: string;
+  logging?: { account: string; token: string };
   exchanging?: boolean;
   username?: string;
   tokenUrl?: string;
@@ -368,7 +370,8 @@ export async function finishUif(origin: string, id: string, callbackUri: string,
       return false;
     }
     await storage.set({
-      [key]: { origin, id, owner: pending.owner, token: data.jwtToken },
+      [key]: { origin, id, owner: pending.owner, token: data.jwtToken,
+        account: extension?.account?.id == null ? undefined : String(extension.account.id) },
       crmUserInfo: { name: data.name }, crmAuthed: true,
     });
     if (data.returnMessage) notify(data.returnMessage);
@@ -403,19 +406,24 @@ export async function disconnectIfUifInvalid(origin: string): Promise<boolean> {
   });
 }
 
-export async function logoutUif(origin: string, show: boolean): Promise<void> {
+export async function logoutUif(origin: string, show: boolean, expectedId?: string): Promise<boolean> {
   const session = await locked(async () => {
     const current = await read();
+    if (expectedId !== undefined && expectedId !== (current?.id ?? '')) return false;
     await storage.remove([key, ...sharedKeys, ...discoveryKeys]);
     return current;
   });
-  if (!session?.token || session.origin !== origin || session.owner !== owner() || origin !== await selectedUif()) return;
+  if (session === false) return false;
+  if (!session?.token || session.origin !== origin || session.owner !== owner() || origin !== await selectedUif()) return !await read();
   try {
     const response = await request(origin + '/unAuthorize', { Authorization: 'Bearer ' + session.token }, 'POST');
     const data = await response.json();
     if (!response.ok) throw new Error();
+    if (await read()) return false;
     if (show) notify(data.returnMessage ?? data);
   } catch {
+    if (await read()) return false;
     if (show) showNotification({ level: 'warning', message: 'Disconnected locally. Bullhorn logout failed.' });
   }
+  return true;
 }

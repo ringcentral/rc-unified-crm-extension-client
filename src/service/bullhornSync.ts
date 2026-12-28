@@ -1,3 +1,5 @@
+import { getManifest } from './manifestService';
+import { showNotification } from '../lib/util';
 import adminCore from '../core/admin';
 import userCore from '../core/user';
 import embeddableServices from './embeddableServices';
@@ -26,7 +28,13 @@ export async function syncBullhorn(origin: string, connected: boolean, attempt?:
     } catch {
       // A denied policy read does not deny personal settings.
     }
-    await userCore.refreshUserSettings({ binding });
+    const userSettings = await userCore.refreshUserSettings({ binding });
+    if (userSettings?.serverSideLogging?.enable) {
+      const platform = (await getManifest() as Record<string, any>)?.platforms?.bullhorn;
+      if (platform?.serverSideLogging) await userCore.updateSSCLToken({ binding, platform }).catch(() => {
+        showNotification({ level: 'warning', message: 'Could not refresh Bullhorn logging credentials.' });
+      });
+    }
   } catch {
     console.warn('Could not synchronize Bullhorn settings.');
   }

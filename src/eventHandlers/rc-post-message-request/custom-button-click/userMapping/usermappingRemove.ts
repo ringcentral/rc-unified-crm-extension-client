@@ -1,3 +1,4 @@
+import { handleLogging } from '../../../../service/bullhornLoggingForms';
 import adminCore from '../../../../core/admin';
 import userMappingPage from '../../../../components/admin/userMappingPage/userMappingPage';
 
@@ -17,6 +18,7 @@ function getWidgetFrameWindow(): Window {
 }
 
 export async function onEvent({ data, manifest, platformInfo, platformName, platform, listButtonItemId }: EventOptions): Promise<void> {
+  if (await handleLogging('remove', platformName, platform, data?.body?.button?.formData, listButtonItemId)) return;
   void data;
   void platformInfo;
   void platformName;

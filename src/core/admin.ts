@@ -1,4 +1,5 @@
 import { captureContactSession, contactSessionCurrent, selectedUif, uifOrigin } from '../service/bullhornAuth';
+import { logging } from '../service/bullhornLogging';
 import { readOptions, readPolicy, savePolicy } from '../service/bullhornSettings';
 import axios from 'axios';
 import moment from 'moment';
@@ -105,7 +106,9 @@ async function refreshAdminSettings(binding?: Awaited<ReturnType<typeof captureC
     return { adminSettings }
 }
 
-async function getServerSideLogging({ platform }: UnknownRecord): Promise<any> {
+async function getServerSideLogging({ platform, binding }: UnknownRecord): Promise<any> {
+    const origin = binding?.origin || await selectedUif();
+    if (origin) return logging(binding ?? await captureContactSession(origin), platform, 'subscription');
     if (!platform.serverSideLogging) {
         return;
     }

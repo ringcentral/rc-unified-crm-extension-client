@@ -191,7 +191,7 @@ it('hides deferred actions and blocks plugin installation and unbound policy wri
   const { getPluginList } = await import('../../src/service/manifestService');
   const { onEvent: submit } = await import('../../src/eventHandlers/rc-post-message-request/custom-button-click/plugins/pluginConfigurePageSubmit');
   const page = getAdminPageRender({ platform: { ...platform, serverSideLogging: {} } });
-  expect(page.schema.properties.section.oneOf.map(item => item.const)).toEqual(['managedSettings', 'accountData']);
+  expect(page.schema.properties.section.oneOf.map(item => item.const)).toEqual(['managedSettings', 'accountData', 'serverSideLoggingSetting']);
   await onEvent({ data: { body: { button: { formData: { pluginId: 'demo', plugin: { pageContent: [] } } } } },
     manifest, platform, buttonId: 'installButton' });
   expect(getPluginList).not.toHaveBeenCalled();

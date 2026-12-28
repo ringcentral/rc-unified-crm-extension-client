@@ -1,3 +1,4 @@
+import { handleLogging } from '../../../../service/bullhornLoggingForms';
 import contactCore from '../../../../core/contact';
 import editUserMappingPage from '../../../../components/admin/userMappingPage/editUserMappingPage';
 import { getRcContactInfo } from '../../../../lib/util';
@@ -18,6 +19,7 @@ function getWidgetFrameWindow(): Window {
 }
 
 export async function onEvent({ data, manifest, platformInfo, platformName, platform, listButtonItemId }: EventOptions): Promise<void> {
+  if (await handleLogging('edit', platformName, platform, data?.body?.button?.formData, listButtonItemId)) return;
   void manifest;
   void platformInfo;
   void platformName;

@@ -16,7 +16,7 @@ export async function openAdminForm(platformName?: string, platform: Fields = {}
     const handle = crypto.randomUUID();
     if (binding.id && adminSettings?.userSettings) {
       if (forms.size >= 32) forms.delete(forms.keys().next().value!);
-      forms.set(handle, { binding, pageId: page.id, initial: structuredClone(page.formData) });
+      forms.set(handle, { binding, pageId: page.id, initial: page.id === 'serverSideLoggingSetting' ? {} : structuredClone(page.formData) });
     }
     return {
       ...page,
@@ -25,11 +25,11 @@ export async function openAdminForm(platformName?: string, platform: Fields = {}
       formData: { ...page.formData, [marker]: handle },
     };
   }
-  if (!binding || !adminSettings?.userSettings) return { adminSettings, bindPage };
+  if (!binding || !adminSettings?.userSettings) return { binding, adminSettings, bindPage };
   // Only explicit permission unlocks an existing UIF entry. Leave absent fields to the page defaults.
   const userSettings = Object.fromEntries(Object.entries<Fields>(adminSettings.userSettings)
     .map(([id, entry]) => [id, { ...entry, customizable: entry.customizable === true }]));
-  return { adminSettings: { ...adminSettings, userSettings }, bindPage };
+  return { binding, adminSettings: { ...adminSettings, userSettings }, bindPage };
 }
 
 export function isPolicyForm(form: Fields) {

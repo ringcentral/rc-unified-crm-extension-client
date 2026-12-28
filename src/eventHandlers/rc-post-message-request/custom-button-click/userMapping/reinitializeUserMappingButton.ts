@@ -1,3 +1,4 @@
+import { handleLogging } from '../../../../service/bullhornLoggingForms';
 import adminCore from '../../../../core/admin';
 import { showNotification } from '../../../../lib/util';
 
@@ -12,6 +13,7 @@ type EventOptions = {
 };
 
 export async function onEvent({ data, manifest, platformInfo, platformName, platform }: EventOptions): Promise<void> {
+  if (await handleLogging('reset', platformName, platform, data?.body?.button?.formData)) return;
   void data;
   void platformInfo;
   void platformName;

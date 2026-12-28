@@ -1423,6 +1423,23 @@ describe('auth core', () => {
       expect(axios.get).not.toHaveBeenCalled();
     });
 
+    it('ignores logout when a new session replaces the owner during credential clearing', async () => {
+      seedStorage({ bullhornUifSession: { ...pending, token: 'old' }, crmAuthed: true });
+      const auth = await loadAuthCore();
+      let finish!: () => void;
+      vi.mocked(userCore.updateSSCLToken).mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+      const logout = auth.unAuthorize({ platform: { ...platform, serverSideLogging: {} } });
+      await vi.waitFor(() => expect(finish).toBeDefined());
+      const replacement = { ...pending, id: 'new', token: 'new' };
+      seedStorage({ bullhornUifSession: replacement });
+      finish();
+      await logout;
+      expect(readStorage().bullhornUifSession).toEqual(replacement);
+      expect(http).not.toHaveBeenCalled();
+      expect(trackCrmLogout).not.toHaveBeenCalled();
+      expect(getWidgetPostMessages().some(({ message }) => message.authorized === false)).toBe(false);
+    });
+
     it.each(['success', 'warning', 'wrapped', 'network'])('clears local state and handles %s logout', async kind => {
       seedStorage({ bullhornUifSession: { ...pending, token: 'private' }, crmAuthed: true, crmUserInfo: { name: 'Jane' } });
       const message = { messageType: kind, message: 'Logout result', ttl: 5000 };
