@@ -1,5 +1,5 @@
 import { appointmentFlags } from './bullhornAppointments';
-import userCoreBase from '../core/user';
+import userCore from '../core/user';
 import { uifOrigin } from './bullhornAuth';
 import authCore from '../core/auth';
 import { getPlatformInfo } from './platformService';
@@ -8,8 +8,6 @@ import { t } from '../i18n';
 import i18n from '../i18n';
 
 type UnknownRecord = Record<string, any>;
-
-const userCore = userCoreBase as UnknownRecord;
 
 async function getManifest(): Promise<UnknownRecord> {
     return (await getManifestBase()) as UnknownRecord;
@@ -452,7 +450,7 @@ async function getServiceManifest() {
                                 }
                             ],
                         // Hack: Bullhorn doesn't have open all option
-                        value: userCore.getCallPopMultiMatchBehavior(userSettings, platform?.name == 'bullhorn' && userSettings?.multiContactMatchBehavior?.value == 'openAllMatches').value,
+                        value: (userCore.getCallPopMultiMatchBehavior as UnknownRecord[string])(userSettings, platform?.name == 'bullhorn' && userSettings?.multiContactMatchBehavior?.value == 'openAllMatches').value,
                         readOnly: userCore.getCallPopMultiMatchBehavior(userSettings).readOnly,
                         readOnlyReason: userCore.getCallPopMultiMatchBehavior(userSettings).readOnlyReason,
                     },
