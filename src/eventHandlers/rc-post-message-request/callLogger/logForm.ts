@@ -5,7 +5,8 @@ import contactCore from '../../../core/contact';
 import userCore from '../../../core/user';
 import logCore from '../../../core/log';
 import calldownPage from '../../../components/calldownPage';
-import { isObjectEmpty, showNotification } from '../../../lib/util';
+import { createCallback, warnCallbackFailure } from '../../../service/bullhornCallbacks';
+import { cacheCalldownContact, isObjectEmpty, showNotification } from '../../../lib/util';
 import axios from 'axios';
 import dispositionCore from '../../../core/disposition';
 import logPage from '../../../components/logPage';
@@ -90,8 +91,6 @@ async function onEvent({ callSession, data, manifest, platformInfo, platformName
             // Optional: schedule callback into Call Back after successful log creation
             try {
                 if (data.body.formData.scheduleCallback && data.body.formData.callbackDateTime) {
-                    const rcUserInfo = ((await chrome.storage.local.get('rcUserInfo')) as { rcUserInfo?: UnknownRecord }).rcUserInfo;
-                    const rcAccountId = rcUserInfo?.rcAccountId ?? '';
                     const schedulePayload = {
                         contactId,
                         contactType: data.body.formData.newContactType || data.body.formData.contactType,
@@ -100,17 +99,30 @@ async function onEvent({ callSession, data, manifest, platformInfo, platformName
                         scheduledAt: data.body.formData.callbackDateTime,
                         note: data.body.formData.note ?? ''
                     };
-                    await axios.post(`${manifest.serverUrl}/calldown?rcAccountId=${rcAccountId}`, schedulePayload);
+                    if (ctx.callSession) {
+                        await createCallback(ctx.callSession, schedulePayload);
+                        // UIF stores no name or phone, so the list reads them from here.
+                        await cacheCalldownContact(schedulePayload);
+                    } else {
+                        const rcUserInfo = ((await chrome.storage.local.get('rcUserInfo')) as { rcUserInfo?: UnknownRecord }).rcUserInfo;
+                        const rcAccountId = rcUserInfo?.rcAccountId ?? '';
+                        await axios.post(`${manifest.serverUrl}/calldown?rcAccountId=${rcAccountId}`, schedulePayload);
+                    }
                     // Refresh Call Back tab data and badge right after scheduling
                     try {
-                        const calldownPageRender = await calldownPage.getCalldownPageWithRecords({ manifest, filterStatus: 'All', userSettings });
-                        getWidgetFrameWindow().postMessage({
-                            type: 'rc-adapter-register-customized-page',
-                            page: calldownPageRender,
-                        }, '*');
+                        const calldownPageRender = await calldownPage.getCalldownPageWithRecords({ manifest, filterStatus: 'All', userSettings, ...(ctx.callSession && { callSession: ctx.callSession }) });
+                        if (calldownPageRender) {
+                            getWidgetFrameWindow().postMessage({
+                                type: 'rc-adapter-register-customized-page',
+                                page: calldownPageRender,
+                            }, '*');
+                        }
                     } catch (e) { /* ignore refresh errors */ }
                 }
-            } catch (e) { /* ignore scheduling errors to not block logging */ }
+            } catch (e) {
+                // Scheduling errors never block logging. UIF reports them; legacy stays silent.
+                if (ctx.callSession) await warnCallbackFailure(ctx.callSession, 'Call logged, but the call back was not scheduled', e);
+            }
             if (supportDisposition && !isObjectEmpty(additionalSubmission) && !userCore.getOneTimeLogSetting(userSettings).value) {
                 await dispositionCore.upsertDisposition({
                     serverUrl: manifest.serverUrl,

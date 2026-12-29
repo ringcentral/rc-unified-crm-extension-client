@@ -893,6 +893,30 @@ describe('miscellaneous rc-post-message-request handlers', () => {
     });
   });
 
+  it('registers no Call Back page on a language change when there is none to show', async () => {
+    const { handler, calldownPage } = await loadSettingsRequestHandler();
+    // The page is null when UIF is selected without a usable session.
+    calldownPage.getCalldownPageWithRecords.mockResolvedValueOnce(null);
+
+    await handler.onEvent({
+      data: {
+        requestId: 'settings-lang-disconnected',
+        body: {
+          setting: { id: 'language', value: 'de-DE' },
+          settings: [
+            { items: [{ id: 'language', value: 'de-DE' }] },
+          ],
+        },
+      },
+      ...baseContext(),
+    });
+
+    expect(calldownPage.getCalldownPageWithRecords).toHaveBeenCalledTimes(1);
+    expect(getWidgetPostMessages()).not.toContainEqual(expect.objectContaining({
+      message: expect.objectContaining({ page: null }),
+    }));
+  });
+
   it('re-registers the Admin tab on a language change for admins', async () => {
     const { handler, adminPage } = await loadSettingsRequestHandler();
     await chrome.storage.local.set({ isAdmin: true, adminSettings: { userSettings: {} } });

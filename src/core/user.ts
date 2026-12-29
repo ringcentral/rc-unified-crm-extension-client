@@ -8,7 +8,7 @@ import { getManifest as getManifestBase } from '../service/manifestService';
 import { getPlatformInfo } from '../service/platformService';
 import { preloadSettings, syncPreferences } from '../service/bullhornSettings';
 import { logging } from '../service/bullhornLogging';
-import { assertLatestRead, captureContactSession, contactSessionCurrent, selectedUif, uifOrigin, withCurrentSession } from '../service/bullhornAuth';
+import { assertLatestRead, captureContactSession, contactSessionCurrent, selectedUif, uifOrigin, withCurrentSession, type ContactSession } from '../service/bullhornAuth';
 import adminCore from './admin';
 import embeddableServices from '../service/embeddableServices';
 import reportPage from '../components/reportPage/reportPage';
@@ -268,7 +268,10 @@ async function refreshUserSettings({ binding, onSave, changedSettings, settingKe
     const call = session ? !!userSettings?.autoLogCall?.value && !serverLoggingCovered
         : getEffectiveAutoLogCallValue(userSettings, isAdmin);
     RCAdapter.setAutoLog({ call, message: autoLogMessagesGroupTrigger });
-    if (session) return userSettings;
+    if (session) {
+        await registerUifCalldownTab(session, manifest, userSettings);
+        return userSettings;
+    }
     // custom tabs
     const reportPageRender = reportPage.getReportsPageRender({ userStats: null, adminStats: null, userSettings });
     getWidgetFrame().contentWindow.postMessage({
@@ -281,6 +284,20 @@ async function refreshUserSettings({ binding, onSave, changedSettings, settingKe
         page: calldownPageRender,
     }, '*');
     return userSettings;
+}
+
+// The Call Back tab follows connect, restore and settings changes. It never fails them.
+async function registerUifCalldownTab(callSession: ContactSession, manifest: UnknownRecord, userSettings: UnknownRecord): Promise<void> {
+    try {
+        const page = await calldownPage.getCalldownPageWithRecords({ manifest, filterStatus: 'All', userSettings, callSession });
+        if (!page) return;
+        getWidgetFrame().contentWindow.postMessage({
+            type: 'rc-adapter-register-customized-page',
+            page,
+        }, '*');
+    } catch {
+        console.warn('Could not refresh the Call Back tab.');
+    }
 }
 
 async function refreshUserInfo({ serverUrl }: UnknownRecord): Promise<any> {
@@ -821,6 +838,7 @@ const userCore = {
     getUserSettingsOnline,
     uploadUserSettings,
     refreshUserSettings,
+    registerUifCalldownTab,
     updateSSCLToken,
     refreshUserInfo,
     getAutoLogCallSetting,
@@ -891,6 +909,7 @@ export {
     getUserSettingsOnline,
     uploadUserSettings,
     refreshUserSettings,
+    registerUifCalldownTab,
     updateSSCLToken,
     refreshUserInfo,
     getAutoLogCallSetting,

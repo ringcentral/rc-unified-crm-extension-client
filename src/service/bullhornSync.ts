@@ -44,6 +44,15 @@ export async function syncBullhorn(origin: string, connected: boolean, attempt?:
       } catch {
         // Optional tab registration must not interrupt logging setup.
       }
+      // A failed settings refresh stops before its own Call Back registration.
+      if (!userSettings) {
+        try {
+          const cached = (await chrome.storage.local.get('userSettings')).userSettings;
+          await userCore.registerUifCalldownTab(binding, manifest, cached);
+        } catch {
+          // Optional, as above.
+        }
+      }
     }
     if (userSettings?.serverSideLogging?.enable) {
       const platform = (await getManifest() as Record<string, any>)?.platforms?.bullhorn;

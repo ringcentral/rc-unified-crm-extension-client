@@ -1,5 +1,6 @@
 import axios from 'axios';
 import calldownPage from '../../../../components/calldownPage';
+import { callbackSession, updateCallback, warnCallbackFailure } from '../../../../service/bullhornCallbacks';
 
 type UnknownRecord = Record<string, any>;
 
@@ -31,10 +32,16 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
       toCall: true,
     }, '*');
     // Mark this calldown item as called
-    const rcUserInfo = (await chrome.storage.local.get('rcUserInfo') as { rcUserInfo?: UnknownRecord }).rcUserInfo;
-    const rcAccountId = rcUserInfo?.rcAccountId ?? '';
-    await axios.patch(`${manifest.serverUrl}/calldown/${rowId}${rcAccountId ? `?rcAccountId=${rcAccountId}` : ''}`,
-      { status: 'called', lastCallAt: new Date().toISOString() });
+    const binding = await callbackSession();
+    const called = { status: 'called', lastCallAt: new Date().toISOString() };
+    if (binding) {
+      await updateCallback(binding, rowId, called)
+        .catch(e => warnCallbackFailure(binding, 'Could not mark the call back as called', e));
+    } else {
+      const rcUserInfo = (await chrome.storage.local.get('rcUserInfo') as { rcUserInfo?: UnknownRecord }).rcUserInfo;
+      const rcAccountId = rcUserInfo?.rcAccountId ?? '';
+      await axios.patch(`${manifest.serverUrl}/calldown/${rowId}${rcAccountId ? `?rcAccountId=${rcAccountId}` : ''}`, called);
+    }
     // Refresh Call Back list and pill (preserve current filter)
     // Get current filter from form data to preserve user's view
     const currentFilter = data.body?.page?.formData?.searchWithFilters?.filter ||
@@ -52,11 +59,14 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
         filter: currentFilter,
       },
       userSettings,
+      ...(binding && { callSession: binding }),
     });
-    getWidgetFrameWindow().postMessage({
-      type: 'rc-adapter-register-customized-page',
-      page: refreshed,
-    }, '*');
+    if (refreshed) {
+      getWidgetFrameWindow().postMessage({
+        type: 'rc-adapter-register-customized-page',
+        page: refreshed,
+      }, '*');
+    }
   }
 }
 

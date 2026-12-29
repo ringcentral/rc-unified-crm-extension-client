@@ -2,6 +2,8 @@ import callIcon from '../images/outboundCallIcon.png';
 import axios from 'axios';
 import userCore from '../core/user';
 import { t } from '../i18n';
+import { contactSessionCurrent, withCurrentSession } from '../service/bullhornAuth';
+import { callbackSession, listCallbacks } from '../service/bullhornCallbacks';
 
 type UnknownRecord = Record<string, any>;
 
@@ -60,7 +62,14 @@ function getCalldownPageRender(): UnknownRecord {
     return page;
 }
 
-async function getCalldownPageWithRecords({ manifest, filterName = '', filterStatus = 'All', searchWithFilters = {}, userSettings }: UnknownRecord): Promise<UnknownRecord> {
+// Null means a UIF session is missing or changed while loading: there is nothing to register.
+async function getCalldownPageWithRecords({ manifest, filterName = '', filterStatus = 'All', searchWithFilters = {}, userSettings, callSession }: UnknownRecord): Promise<UnknownRecord | null> {
+    const binding = callSession ?? await callbackSession();
+    if (binding && !binding.id) return null;
+    // UIF rows belong to one session: cache them only while it is still current.
+    const cache = (values: UnknownRecord) => binding
+        ? withCurrentSession(binding, async () => chrome.storage.local.set(values))
+        : chrome.storage.local.set(values);
     const page = getCalldownPageRender();
     const isHidden = !userCore.getShowCalldownTabSetting(userSettings).value;
     page.hidden = isHidden;
@@ -72,14 +81,22 @@ async function getCalldownPageWithRecords({ manifest, filterName = '', filterSta
         filter: resolvedStatus
     };
 
+    // A hidden UIF tab needs no list.
+    if (binding && isHidden) return page;
+
     try {
-        const { data } = await axios.get(`${manifest.serverUrl}/calldown`, {
-            params: {
-                status: resolvedStatus
-            }
-        });
+        let items: UnknownRecord[];
+        if (binding) {
+            items = await listCallbacks(binding, resolvedStatus);
+        } else {
+            const { data } = await axios.get(`${manifest.serverUrl}/calldown`, {
+                params: {
+                    status: resolvedStatus
+                }
+            });
+            items = Array.isArray(data?.items) ? data.items : [];
+        }
         const nowTs = Date.now();
-        let items: UnknownRecord[] = Array.isArray(data?.items) ? data.items : [];
         // Compute derived status per item and then apply filter locally
         const itemsWithDerived = items.map(i => {
             const rawStatus = String(i.status || '').toLowerCase();
@@ -219,13 +236,14 @@ async function getCalldownPageWithRecords({ manifest, filterName = '', filterSta
         }).length;
         page.unreadCount = todaysCount;
         // cache current list
-        await chrome.storage.local.set({ calldownListCache: filtered });
-        
-        // Clean up contact cache - keep only contacts that are still in the active items 
+        await cache({ calldownListCache: filtered });
+
+        // Clean up contact cache - keep only contacts that are still in the active items
         // AND are not available in RC widget matcher
         try {
             const activeContactIds = items.map(i => String(i.contactId)).filter(id => id && id !== 'undefined');
-            if (activeContactIds.length > 0) {
+            // UIF returns no names or phones, so a status-filtered list must not evict the others.
+            if (activeContactIds.length > 0 && !(binding && resolvedStatus !== 'All')) {
                 const updatedCache: UnknownRecord = {};
                 
                 // Keep only contacts that are still in the active list AND not in RC matcher
@@ -233,16 +251,17 @@ async function getCalldownPageWithRecords({ manifest, filterName = '', filterSta
                     if (calldownContactCache[contactId]) {
                         // Check if this contact is now available in RC widget matcher
                         const widgetMatched = idToContact.get(String(contactId));
-                        if (!widgetMatched) {
+                        // UIF keeps matched entries too: the server cannot restore them if the matcher is cleared.
+                        if (!widgetMatched || binding) {
                             // Contact is not in RC matcher, keep it in cache
                             updatedCache[contactId] = calldownContactCache[contactId];
                         }
                     }
                 }
-                
+
                 // Only update if there's a change to avoid unnecessary storage writes
                 if (Object.keys(updatedCache).length !== Object.keys(calldownContactCache).length) {
-                    await chrome.storage.local.set({ calldownContactCache: updatedCache });
+                    await cache({ calldownContactCache: updatedCache });
                 }
             }
         } catch (error) {
@@ -251,8 +270,11 @@ async function getCalldownPageWithRecords({ manifest, filterName = '', filterSta
     }
     catch (e) {
         // leave list empty on error
+        if (binding) console.warn('Could not load call backs.');
     }
 
+    // Never publish the rows of a session that ended while they were loading.
+    if (binding && !await contactSessionCurrent(binding)) return null;
     return page;
 }
 

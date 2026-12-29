@@ -5,6 +5,8 @@ import { getSchedulePageRender } from '../components/schedulePage';
 import axios from 'axios';
 import calldownPage from '../components/calldownPage';
 import { cacheCalldownContact } from '../lib/util';
+import { contactSessionCurrent } from '../service/bullhornAuth';
+import { callbackSession, warnCallbackFailure } from '../service/bullhornCallbacks';
 
 type UnknownRecord = Record<string, any>;
 
@@ -24,11 +26,26 @@ export async function onMessage({ request, sendResponse }: MessageHandlerOptions
     return;
   }
   window.postMessage({ type: 'rc-log-modal-loading-on' }, '*');
+  const binding = await callbackSession();
+  // Stop before showing a form that cannot be saved, or choices from a session that has ended.
+  const abandon = () => {
+    window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
+    sendResponse({ result: 'ok' });
+  };
+  if (binding && !binding.id) {
+    await warnCallbackFailure(binding, 'Could not schedule the call back');
+    abandon();
+    return;
+  }
   const manifest = await getManifest() as UnknownRecord;
   const platformName = platformInfo?.platformName ?? '';
   // resolve contacts for the number and show dropdown
   const phoneNumber = request.phoneNumber;
-  const res = await contactCore.getContact({ serverUrl: manifest.serverUrl, phoneNumber, platformName, isForceRefresh: true, isToTriggerContactMatch: true });
+  const res = await contactCore.getContact({ serverUrl: manifest.serverUrl, phoneNumber, platformName, isForceRefresh: true, isToTriggerContactMatch: true, ...(binding && { contactSession: binding }) });
+  if (binding && !await contactSessionCurrent(binding)) {
+    abandon();
+    return;
+  }
   const contacts = (res?.contactInfo || []).filter((c: UnknownRecord) => !c.isNewContact);
   const contactOptions = contacts.map((c: UnknownRecord) => ({ const: c.id, title: c.name }));
   const newContactOption = { const: 'newContact', title: 'Create new contact' };
@@ -42,6 +59,7 @@ export async function onMessage({ request, sendResponse }: MessageHandlerOptions
     preselect,
     contactTypes: manifest.platforms[platformName]?.contactTypes || [],
   });
+  if (binding) schedulePage.formData.calldownAttempt = binding.id;
   getWidgetFrameWindow().postMessage({ type: 'rc-adapter-register-customized-page', page: schedulePage }, '*');
   getWidgetFrameWindow().postMessage({ type: 'rc-adapter-navigate-to', path: `/customized/${schedulePage.id}` }, '*');
   const onSchedulePageMessage = async (e: MessageEvent): Promise<void> => {
@@ -84,7 +102,8 @@ export async function onMessage({ request, sendResponse }: MessageHandlerOptions
       catch (err) { console.log(err); }
     }
   };
-  window.addEventListener('message', onSchedulePageMessage);
+  // On UIF the scheduleSubmit button handler alone saves, so one submit sends one request.
+  if (!binding) window.addEventListener('message', onSchedulePageMessage);
   window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
   sendResponse({ result: 'ok' });
 }

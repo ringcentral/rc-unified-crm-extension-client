@@ -9,6 +9,8 @@ vi.mock('../../src/lib/util', () => ({
   getRcContactInfo: () => [{ type: 'User', id: '2', email: 'agent@example.com', extensionNumber: '102', agentIds: ['3'] }], getRcAccessToken: () => 'rc', getRcInfo: vi.fn(), refreshRCToken: vi.fn(), showNotification: vi.fn(),
 }));
 vi.mock('../../src/service/manifestService', () => ({ getManifest: () => ({ platforms: { bullhorn: platform } }) }));
+// Settings refresh also reloads the Call Back tab; bullhornCallbacks.test.ts covers that request.
+vi.mock('../../src/components/calldownPage', () => ({ default: { getCalldownPageWithRecords: vi.fn() } }));
 
 const platform = { name: 'bullhorn', auth: { type: 'oauth' }, serverSideLogging: {
   url: 'https://legacy.example', rcClientId: 'logger', useAdminAssignedUserToken: true, enableUserMapping: true,

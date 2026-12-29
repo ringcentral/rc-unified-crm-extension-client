@@ -17,7 +17,9 @@ type Session = {
 
 const key = 'bullhornUifSession';
 const preferenceKeys = ['userSettings', 'bullhornProjection', 'adminSettings', 'notificationLevelSetting', 'c2dMatcherType', 'bullhornPreload', 'bullhornPreferenceRead', 'bullhornPolicyRead'];
-const sharedKeys = [...preferenceKeys, 'rcUnifiedCrmExtJwt', 'crmUserInfo', 'crmAuthed', 'isAdmin', 'serverSideLoggingToken'];
+// calldownContactCache is deliberately absent: it is the only source of names and phones for UIF call backs.
+const sharedKeys = [...preferenceKeys, 'rcUnifiedCrmExtJwt', 'crmUserInfo', 'crmAuthed', 'isAdmin', 'serverSideLoggingToken',
+  'calldownListCache', 'calldownLastState'];
 const discoveryKeys = ['crm_extension_bullhornUsername', 'crm_extension_bullhorn_user_urls'];
 const storage = chrome.storage.local;
 

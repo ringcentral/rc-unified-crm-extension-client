@@ -205,10 +205,13 @@ async function reRegisterLocalizedCustomizedTabs({ manifest, platformName, userS
   try {
     if (userCore.getShowCalldownTabSetting(userSettings)?.value) {
       const calldownPageRender = await calldownPage.getCalldownPageWithRecords({ manifest, filterStatus: 'All', userSettings });
-      widget.postMessage({
-        type: 'rc-adapter-register-customized-page',
-        page: calldownPageRender,
-      }, '*');
+      // Null: UIF has no usable session, so there is nothing to re-register.
+      if (calldownPageRender) {
+        widget.postMessage({
+          type: 'rc-adapter-register-customized-page',
+          page: calldownPageRender,
+        }, '*');
+      }
     }
   } catch (e) { void e; }
 

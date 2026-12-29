@@ -133,6 +133,11 @@ async function loadPopupRuntime(options: PopupRuntimeOptions = {}) {
   };
   vi.doMock('../../src/lib/analytics.ts', () => analytics);
 
+  const calldownPage = {
+    getCalldownPageRender: vi.fn(() => ({ id: 'calldownPage', type: 'tab' })),
+  };
+  vi.doMock('../../src/components/calldownPage.ts', () => ({ default: calldownPage }));
+
   const authCore = {
     syncCrmAuthedFromStorage: vi.fn(async () => {}),
     clearLocalCrmAuthState: vi.fn(async () => true),
@@ -279,6 +284,26 @@ describe('popup runtime', () => {
       crmAuthed: { newValue: true },
     }, 'sync');
     expect(runtime.embeddableServices.getServiceManifest).toHaveBeenCalledTimes(2);
+  });
+
+  it('hides the Call Back tab only when the UIF token is removed', async () => {
+    const runtime = await loadPopupRuntime();
+    const tabMessages = () => getWidgetPostMessages().filter(({ message }) => message.page?.id === 'calldownPage');
+
+    await runtime.storageChangeListener({ bullhornUifSession: { newValue: { token: 'first' } } }, 'local');
+    await runtime.storageChangeListener({
+      bullhornUifSession: { oldValue: { token: 'first' }, newValue: { token: 'refreshed' } },
+    }, 'local');
+    expect(tabMessages()).toEqual([]);
+
+    await runtime.storageChangeListener({ bullhornUifSession: { oldValue: { token: 'refreshed' } } }, 'local');
+    expect(tabMessages()).toEqual([{
+      message: {
+        type: 'rc-adapter-register-customized-page',
+        page: { id: 'calldownPage', type: 'tab', hidden: true, unreadCount: 0 },
+      },
+      targetOrigin: '*',
+    }]);
   });
 
   it('initializes without custom manifest URL, author, platform info, or implemented interfaces', async () => {

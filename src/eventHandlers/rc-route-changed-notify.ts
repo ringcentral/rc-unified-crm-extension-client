@@ -1,4 +1,5 @@
 import { appointmentContext, reportAppointmentFailure, type AppointmentContext } from '../service/bullhornAppointments';
+import { callbackSession } from '../service/bullhornCallbacks';
 import { trackPage } from '../lib/analytics';
 import userCore from '../core/user';
 import calldownPage from '../components/calldownPage';
@@ -36,17 +37,23 @@ export async function onEvent({ data }: EventOptions): Promise<void> {
     if (data.path === '/customizedTabs/calldownPage') {
       try {
         const { userSettings } = await chrome.storage.local.get('userSettings') as { userSettings: UnknownRecord };
-        const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as { rcUnifiedCrmExtJwt?: string };
-        if (rcUnifiedCrmExtJwt && crmAuthed) {
+        const binding = await callbackSession();
+        // UIF keeps its token in its own session, not in rcUnifiedCrmExtJwt.
+        const connected = binding ? binding.id
+          : (await chrome.storage.local.get('rcUnifiedCrmExtJwt') as { rcUnifiedCrmExtJwt?: string }).rcUnifiedCrmExtJwt;
+        if (connected && crmAuthed) {
           const refreshedCalldown = await calldownPage.getCalldownPageWithRecords({
             manifest,
             filterStatus: 'All',
             userSettings,
+            ...(binding && { callSession: binding }),
           });
-          getWidgetFrameWindow().postMessage({
-            type: 'rc-adapter-register-customized-page',
-            page: refreshedCalldown,
-          }, '*');
+          if (refreshedCalldown) {
+            getWidgetFrameWindow().postMessage({
+              type: 'rc-adapter-register-customized-page',
+              page: refreshedCalldown,
+            }, '*');
+          }
         } else {
           // CRM is disconnected, hide call back page if it was enabled
           if (userCore.getShowCalldownTabSetting(userSettings).value) {

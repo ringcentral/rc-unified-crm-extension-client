@@ -2,6 +2,7 @@ import { checkC2DCollision, showNotification } from './lib/util';
 import { setAuthor } from './lib/analytics';
 import axios from 'axios';
 import { selectedUif } from './service/bullhornAuth';
+import calldownPage from './components/calldownPage';
 import authCore from './core/auth';
 import apiErrorHandler from './lib/apiErrorHandler';
 import embeddableServices from './service/embeddableServices';
@@ -363,6 +364,14 @@ authCore.syncCrmAuthedFromStorage();
 chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area !== 'local') {
     return;
+  }
+  // Logout, expiry, reset and reconnect all drop the UIF token, possibly from another window.
+  const uifSession = changes.bullhornUifSession as { oldValue?: UnknownRecord; newValue?: UnknownRecord } | undefined;
+  if (uifSession?.oldValue?.token && !uifSession.newValue?.token) {
+    const page = calldownPage.getCalldownPageRender();
+    page.hidden = true;
+    page.unreadCount = 0;
+    getWidgetFrame()?.contentWindow?.postMessage({ type: 'rc-adapter-register-customized-page', page }, '*');
   }
   if (changes.rcUnifiedCrmExtJwt?.newValue) {
     await authCore.syncCrmAuthedFromStorage();

@@ -17,7 +17,7 @@ function getWidgetFrameWindow(): Window {
   return document.querySelector<HTMLIFrameElement>('#rc-widget-adapter-frame')!.contentWindow!;
 }
 
-async function renderCalldownPage({ data, manifest, userSettings }: { data: UnknownRecord; manifest: UnknownRecord; userSettings: unknown }): Promise<Record<string, any>> {
+async function renderCalldownPage({ data, manifest, userSettings }: { data: UnknownRecord; manifest: UnknownRecord; userSettings: unknown }): Promise<Record<string, any> | null> {
   return calldownPage.getCalldownPageWithRecords({
     manifest,
     searchWithFilters: data.body.formData.searchWithFilters ?? {},
@@ -51,18 +51,20 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
       debounceCalldownSearch(data.requestId, async (request) => {
         // Get fresh form data at execution time to prevent stale data
         const updated = await renderCalldownPage({ data, manifest, userSettings });
-        getWidgetFrameWindow().postMessage({
-          type: 'rc-adapter-register-customized-page',
-          page: updated,
-        });
+        if (updated) {
+          getWidgetFrameWindow().postMessage({
+            type: 'rc-adapter-register-customized-page',
+            page: updated,
+          });
 
-        // Update state only after successful search completion
-        await chrome.storage.local.set({
-          calldownLastState: {
-            search: currentSearch,
-            filter: currentFilter,
-          },
-        });
+          // Update state only after successful search completion
+          await chrome.storage.local.set({
+            calldownLastState: {
+              search: currentSearch,
+              filter: currentFilter,
+            },
+          });
+        }
 
         responseMessage(request, { data: 'ok' });
       });
@@ -82,10 +84,12 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
         });
 
         const updated = await renderCalldownPage({ data, manifest, userSettings });
-        getWidgetFrameWindow().postMessage({
-          type: 'rc-adapter-register-customized-page',
-          page: updated,
-        });
+        if (updated) {
+          getWidgetFrameWindow().postMessage({
+            type: 'rc-adapter-register-customized-page',
+            page: updated,
+          });
+        }
         responseMessage(data.requestId, { data: 'ok' });
 
         if (filterChanged) {
@@ -102,10 +106,12 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
   } else {
     // Other changes (row actions, etc.) - no debounce, no spinner
     const updated = await renderCalldownPage({ data, manifest, userSettings });
-    getWidgetFrameWindow().postMessage({
-      type: 'rc-adapter-register-customized-page',
-      page: updated,
-    });
+    if (updated) {
+      getWidgetFrameWindow().postMessage({
+        type: 'rc-adapter-register-customized-page',
+        page: updated,
+      });
+    }
     responseMessage(data.requestId, { data: 'ok' });
   }
 }

@@ -1,5 +1,7 @@
 import contactCore from '../../../../core/contact';
 import { getSchedulePageRender } from '../../../../components/schedulePage';
+import { contactSessionCurrent } from '../../../../service/bullhornAuth';
+import { callbackSession, warnCallbackFailure } from '../../../../service/bullhornCallbacks';
 
 type UnknownRecord = Record<string, any>;
 
@@ -21,6 +23,13 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
   void platform;
   void data;
   window.postMessage({ type: 'rc-log-modal-loading-on' }, '*');
+  // The form, its contact choices and its submit all belong to one Bullhorn session.
+  const binding = await callbackSession();
+  if (binding && !binding.id) {
+    await warnCallbackFailure(binding, 'Could not edit the call back');
+    window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
+    return;
+  }
 
   const { calldownListCache } = await chrome.storage.local.get({ calldownListCache: [] }) as { calldownListCache?: UnknownRecord[] };
   const rowId = listButtonItemId ?? '';
@@ -42,7 +51,12 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
     platformName,
     isForceRefresh: true,
     isToTriggerContactMatch: true,
+    ...(binding && { contactSession: binding }),
   });
+  if (binding && !await contactSessionCurrent(binding)) {
+    window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
+    return;
+  }
 
   const contacts = (res?.contactInfo || []).filter((c: UnknownRecord) => !c.isNewContact);
   const contactOptions = contacts.map((c: UnknownRecord) => ({ const: c.id, title: c.name }));
@@ -52,9 +66,11 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
   // Pre-select existing contact if it exists in the contacts list
   let preselect = 'newContact';
   if (existingContactId) {
-    const existingContact = contacts.find((c: UnknownRecord) => c.id === existingContactId);
+    // UIF returns the stored contact id as a string; Bullhorn search results use numbers.
+    const existingContact = contacts.find((c: UnknownRecord) => binding
+      ? String(c.id) === String(existingContactId) : c.id === existingContactId);
     if (existingContact) {
-      preselect = existingContactId;
+      preselect = existingContact.id;
     }
   } else if (contacts.length > 0) {
     preselect = contacts[0].const;
@@ -78,7 +94,9 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
 
   // Pre-fill the scheduled datetime if it exists
   if (scheduledAt) {
-    schedulePage.formData.callbackDateTime = new Date(scheduledAt).toISOString().slice(0, 16);
+    const iso = new Date(scheduledAt).toISOString();
+    // The widget reads a value without an offset as local time, which would shift a UIF entry.
+    schedulePage.formData.callbackDateTime = binding ? iso : iso.slice(0, 16);
   }
 
   // Pre-fill contact name if editing existing contact
@@ -88,6 +106,7 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
 
   // Store the original record ID so we can update it instead of creating new
   schedulePage.formData.editingRecordId = rowId;
+  if (binding) schedulePage.formData.calldownAttempt = binding.id;
 
   getWidgetFrameWindow().postMessage({
     type: 'rc-adapter-register-customized-page',
