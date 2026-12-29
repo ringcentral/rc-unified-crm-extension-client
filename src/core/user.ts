@@ -192,6 +192,9 @@ async function refreshUserSettings({ changedSettings, settingKeysToRemove = [], 
         contacts: getShowContactsTabSetting(userSettings).value,
         calldown: getShowCalldownTabSetting(userSettings).value,
         appointments: appointmentsSupported && getShowAppointmentsTabSetting(userSettings).value,
+        // The widget replaces all flags on each message, so these must be sent with the others.
+        voicemailDrop: isLocalVoicemailDropEnabled(userSettings),
+        voicemailDropAgent: isVoicemailDropAgentEnabled(userSettings),
     }, '*');
     // `RCAdapter.setAutoLog({ message })` sets the widget's single
     // `conversationLogger.autoLog` flag, which covers ALL message-type
@@ -544,6 +547,22 @@ function getShowUserReportTabSetting(userSettings) {
     }
 }
 
+/**
+ * Whether the widget offers the account's cloud voicemail drop messages. The App Connect admin
+ * console sets it for the whole account; users cannot change it.
+ */
+function isVoicemailDropAgentEnabled(userSettings): boolean {
+    return userSettings?.voicemailDropAgent?.value === true;
+}
+
+/**
+ * Whether the widget offers messages reps record for themselves. On unless the App Connect admin
+ * console turned it off for the whole account. The service worker reads the same setting (sw.ts).
+ */
+function isLocalVoicemailDropEnabled(userSettings): boolean {
+    return userSettings?.voicemailDropLocal?.value !== false;
+}
+
 function getC2DMatcherTypeSetting(userSettings) {
     return {
         value: userSettings?.c2dMatcherType?.value ?? 'libPhone',
@@ -838,6 +857,8 @@ const userCore = {
     getShowRecordingsTabSetting,
     getShowContactsTabSetting,
     getShowUserReportTabSetting,
+    isVoicemailDropAgentEnabled,
+    isLocalVoicemailDropEnabled,
     getC2DMatcherTypeSetting,
     getClickToDialEmbedMode,
     getClickToDialUrls,
@@ -910,6 +931,8 @@ export {
     getShowRecordingsTabSetting,
     getShowContactsTabSetting,
     getShowUserReportTabSetting,
+    isVoicemailDropAgentEnabled,
+    isLocalVoicemailDropEnabled,
     getC2DMatcherTypeSetting,
     getClickToDialEmbedMode,
     getClickToDialUrls,

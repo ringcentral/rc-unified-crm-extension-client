@@ -500,6 +500,30 @@ describe('user service behavior', () => {
     });
   });
 
+  it.each([
+    ['turned on', { voicemailDropAgent: { value: true, customizable: false }, voicemailDropLocal: { value: true, customizable: false } }, { voicemailDropAgent: true, voicemailDrop: true }],
+    ['turned off', { voicemailDropAgent: { value: false, customizable: false }, voicemailDropLocal: { value: false, customizable: false } }, { voicemailDropAgent: false, voicemailDrop: false }],
+    ['never set', {}, { voicemailDropAgent: false, voicemailDrop: true }],
+  ])('tells the widget which voicemail drop messages to offer when %s, together with the other flags', async (_name, settings, expected) => {
+    seedStorage({ crmAuthed: true, selectedRegion: 'US' });
+    vi.mocked(axios.get).mockResolvedValueOnce({
+      data: { showTextTab: { value: false }, ...settings },
+    });
+    vi.mocked(axios.post).mockImplementationOnce(async (_url, body) => ({
+      data: { userSettings: getPostedUserSettings(body) },
+    }));
+    const userCore = await loadUserCore();
+
+    await userCore.refreshUserSettings({});
+
+    const flagMessages = getWidgetPostMessages()
+      .map(({ message }) => message)
+      .filter(({ type }) => type === 'rc-adapter-update-features-flags');
+    expect(flagMessages).toEqual([
+      expect.objectContaining({ text: false, chat: true, ...expected }),
+    ]);
+  });
+
   it('disables forced client auto-log for an admin after registering admin-only server-side logging', async () => {
     seedStorage({
       crmAuthed: true,

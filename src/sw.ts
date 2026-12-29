@@ -78,10 +78,13 @@ async function openPopupWindow() {
   if (popupFocusResult.exists) {
     return true;
   }
-  const { extensionWindowStatus } = await chrome.storage.local.get({ extensionWindowStatus: null });
+  const { extensionWindowStatus, userSettings } = await chrome.storage.local.get({ extensionWindowStatus: null, userSettings: null });
+  // Messages reps record for themselves: on unless an admin turned them off for the account. Later
+  // changes reach the open widget with its other feature flags (core/user.ts).
+  const localVoicemailDrop = userSettings?.voicemailDropLocal?.value === false ? '' : '&enableVoicemailDrop=1';
   redirectUri = 'https://ringcentral.github.io/ringcentral-embeddable/redirect.html';
   // const redirectUri = chrome.identity.getRedirectURL('redirect.html'); //  set this when oauth with chrome.identity.launchWebAuthFlow
-  const popupUri = `popup.html?discovery=1&multipleTabsSupport=1&disableLoginPopup=1&enableRingtoneSettings=1&appServer=https://platform.ringcentral.com&discoverAppServer=https://platform.ringcentral.biz&redirectUri=${redirectUri ?? 'https://ringcentral.github.io/ringcentral-embeddable/redirect.html'}&enableAnalytics=1&showSignUpButton=1&clientId=3rJq9BxcTCm-I7CFcY19ew&appVersion=${packageJson.version}&userAgent=RingCentral CRM Extension&disableNoiseReduction=false&enableSMSTemplate=1&enableLoadMoreCalls=1&disableGlip=false&enableSmartNote=1&enableVoicemailDrop=1&enableSideWidget=1&enableRingCX=1&enableAgentScript=1`;
+  const popupUri = `popup.html?discovery=1&multipleTabsSupport=1&disableLoginPopup=1&enableRingtoneSettings=1&appServer=https://platform.ringcentral.com&discoverAppServer=https://platform.ringcentral.biz&redirectUri=${redirectUri ?? 'https://ringcentral.github.io/ringcentral-embeddable/redirect.html'}&enableAnalytics=1&showSignUpButton=1&clientId=3rJq9BxcTCm-I7CFcY19ew&appVersion=${packageJson.version}&userAgent=RingCentral CRM Extension&disableNoiseReduction=false&enableSMSTemplate=1&enableLoadMoreCalls=1&disableGlip=false&enableSmartNote=1${localVoicemailDrop}&enableSideWidget=1&enableRingCX=1&enableAgentScript=1`;
   let popup;
   if (!!extensionWindowStatus?.state && (extensionWindowStatus.state === 'maximized' || extensionWindowStatus.state === 'fullscreen')) {
     popup = await chrome.windows.create({
