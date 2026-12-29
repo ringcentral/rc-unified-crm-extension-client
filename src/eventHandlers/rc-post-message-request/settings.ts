@@ -92,7 +92,9 @@ export async function onEvent({ data, manifest, platformInfo, platformName, plat
   // Only do this when the manifest explicitly enables appointment support.
   try {
     const apptCfg = manifest?.platforms?.[platformName]?.page?.appointment ?? {};
-    if (apptCfg.supported) {
+    if (binding) {
+      if (binding.id) await appointmentsPage.registerBullhornAppointments(binding, manifest, userSettings);
+    } else if (apptCfg.supported) {
       const placeholder = appointmentsPage.getAppointmentsPageRender({
         manifest,
         platformName,

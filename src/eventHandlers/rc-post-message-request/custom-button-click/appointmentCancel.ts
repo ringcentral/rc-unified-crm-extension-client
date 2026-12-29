@@ -1,3 +1,5 @@
+import { appointmentCredentials, appointmentEvent, type AppointmentContext } from '../../../service/bullhornAppointments';
+import { contactSessionCurrent } from '../../../service/bullhornAuth';
 import appointmentsPage from '../../../components/appointmentsPage/appointmentsPage';
 import { updateAppointmentStatus } from '../../../service/appointmentService';
 import { extractAppointmentsListContext } from '../../../lib/appointmentUtils';
@@ -19,16 +21,16 @@ function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export async function onEvent({ data, manifest, listButtonItemId }: EventOptions): Promise<void> {
+async function handle({ data, manifest, listButtonItemId }: EventOptions, context?: AppointmentContext): Promise<void> {
   window.postMessage({ type: 'rc-log-modal-loading-on' }, '*');
   try {
     const appointmentId = listButtonItemId ?? data?.body?.button?.additionalInfo?.thirdPartyAppointmentId ?? '';
-    const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as { rcUnifiedCrmExtJwt?: string };
+    const credentials = await appointmentCredentials(context);
     let updateRes: UnknownRecord | null = null;
     if (appointmentId) {
       updateRes = await updateAppointmentStatus({
         serverUrl: manifest.serverUrl,
-        jwtToken: rcUnifiedCrmExtJwt,
+        ...credentials,
         appointmentId: String(appointmentId),
         status: 'canceled',
       }) as UnknownRecord | null;
@@ -48,7 +50,7 @@ export async function onEvent({ data, manifest, listButtonItemId }: EventOptions
     const { tab, searchWithFilters } = extractAppointmentsListContext(data);
     const updated = await appointmentsPage.getAppointmentsPageWithRecords({
       manifest,
-      jwtToken: rcUnifiedCrmExtJwt,
+      ...credentials,
       tab,
       searchWithFilters,
       forceSync: false,
@@ -59,6 +61,11 @@ export async function onEvent({ data, manifest, listButtonItemId }: EventOptions
     }, '*');
     responseMessage(data.requestId, { data: 'ok' });
   } catch (e) {
+    if (context) {
+      if (!await contactSessionCurrent(context.binding)) return;
+      responseMessage(data.requestId, { error: 'Appointment request failed' });
+      throw e;
+    }
     const message = getErrorMessage(e);
     showNotification({ level: 'error', message, ttl: 3000 });
     responseMessage(data.requestId, { error: message });
@@ -66,6 +73,8 @@ export async function onEvent({ data, manifest, listButtonItemId }: EventOptions
     window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
   }
 }
+
+export const onEvent = appointmentEvent('cancelAppointment', handle);
 
 export default {
   onEvent,

@@ -1,3 +1,4 @@
+import { appointmentEvent, type AppointmentContext, appointmentContext, reportAppointmentFailure, uifAppointment } from '../../../../service/bullhornAppointments';
 import axios from 'axios';
 import { createDebounceHandler } from '../../../../lib/util';
 import appointmentCreatePage from '../../../../components/appointmentsPage/appointmentCreatePage';
@@ -30,13 +31,13 @@ function renderPage({ isEdit, formData, manifest, platformName }) {
     ? appointmentEditPage.getAppointmentEditPageRender({
       initialFormData: formData,
       appointmentTitle,
-      statusConfig: apptCfg?.status,
+      statusConfig: formData.appointmentAttempt ? { isVisible: false } : apptCfg?.status,
       titleFieldConfig: apptCfg?.titleField,
     })
     : appointmentCreatePage.getAppointmentCreatePageRender({
       initialFormData: formData,
       appointmentTitle,
-      statusConfig: apptCfg?.status,
+      statusConfig: formData.appointmentAttempt ? { isVisible: false } : apptCfg?.status,
       titleFieldConfig: apptCfg?.titleField,
     });
 }
@@ -97,7 +98,7 @@ function dedupeContactsByIdType(contacts) {
   return Array.from(map.values());
 }
 
-async function onEvent({ data, manifest, platformName }: UnknownRecord) {
+async function handle({ data, manifest, platformName }: UnknownRecord, context?: AppointmentContext) {
   const keys = Array.isArray(data?.body?.keys) ? data.body.keys : [];
   const formData = data?.body?.formData ?? {};
   const pageId = data?.body?.page?.id;
@@ -135,7 +136,7 @@ async function onEvent({ data, manifest, platformName }: UnknownRecord) {
   debounceContactSearch(data.requestId, async () => {
     window.postMessage({ type: 'rc-log-modal-loading-on' }, '*');
     try {
-      const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt');
+      const { rcUnifiedCrmExtJwt } = context ? {} : await chrome.storage.local.get('rcUnifiedCrmExtJwt');
       const requestConfig: UnknownRecord = {
         params: {
           name: searchText,
@@ -146,13 +147,15 @@ async function onEvent({ data, manifest, platformName }: UnknownRecord) {
           Authorization: `Bearer ${rcUnifiedCrmExtJwt}`,
         };
       }
-      const contactRes = await axios.get(`${manifest.serverUrl}/custom/contact/search`, requestConfig);
+      const contactRes = context
+        ? { data: await uifAppointment(await appointmentContext(context, 'findContactWithName'), 'findContactWithName', undefined, { name: searchText }) }
+        : await axios.get(`${manifest.serverUrl}/custom/contact/search`, requestConfig);
 
       const contactInfo = contactRes.data?.contact ?? [];
       const normalizedContacts = contactInfo
         .map((c) => ({
           id: String(c?.id ?? '').trim(),
-          type: String(c?.type ?? '').trim(),
+          type: String(c?.type ?? c?.contactType ?? '').trim(),
           name: String(c?.name ?? '').trim(),
           ...(c?.email ? { email: String(c.email).trim() } : {}),
           emailChecked: true,
@@ -163,7 +166,7 @@ async function onEvent({ data, manifest, platformName }: UnknownRecord) {
 
       const apptCfg = manifest?.platforms?.[platformName]?.page?.appointment ?? {};
       const emailMandatoryInAttendee =
-        apptCfg?.emailMandatoryInAttendee ?? formData?.emailMandatoryInAttendee;
+        context ? false : apptCfg?.emailMandatoryInAttendee ?? formData?.emailMandatoryInAttendee;
 
       const updatedFormData = {
         ...formData,
@@ -174,6 +177,7 @@ async function onEvent({ data, manifest, platformName }: UnknownRecord) {
 
       postPage(renderPage({ isEdit, formData: updatedFormData, manifest, platformName }));
     } catch (e) {
+      if (context) return reportAppointmentFailure(e, context);
       console.error('Appointment participant search failed:', e);
     } finally {
       window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
@@ -181,7 +185,8 @@ async function onEvent({ data, manifest, platformName }: UnknownRecord) {
   });
 }
 
-export { onEvent };
+export const onEvent = appointmentEvent('listAppointments', handle);
+
 export default {
   onEvent,
 };

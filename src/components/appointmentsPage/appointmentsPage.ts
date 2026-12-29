@@ -1,3 +1,5 @@
+import { appointmentContext, appointmentFlags } from '../../service/bullhornAppointments';
+import { contactSessionCurrent, type ContactSession } from '../../service/bullhornAuth';
 import userCore from '../../core/user';
 import userReportIcon from '../../images/reportIcon.png';
 import userReportIconActive from '../../images/reportIcon_active.png';
@@ -72,13 +74,16 @@ function parseAppointmentStartTs(a) {
 function getAppointmentsPageRender({
   manifest,
   platformName,
+  context,
   selectedTab = 'upcoming',
   searchWithFilters = {},
   appointmentTitle = 'Appointments',
-  showConfirm = true,
-  filterOptions,
+  showConfirm: configuredConfirm = true,
+  filterOptions: configuredFilters,
   userSettings,
 }: UnknownRecord = {}): UnknownRecord {
+  const showConfirm = !context && configuredConfirm;
+  const filterOptions = context ? ['All', 'Scheduled'] : configuredFilters;
   const resolvedSearch = String(searchWithFilters?.search ?? '');
   const fallbackFilters = ['All', 'Scheduled', 'Canceled'];
   const resolvedFilters = Array.isArray(filterOptions) && filterOptions.length > 0
@@ -154,12 +159,20 @@ function getAppointmentsPageRender({
     // Pass-through so downstream renderers/handlers can use it if needed.
     _appointmentConfig: { appointmentTitle, showConfirm },
   };
-  page.hidden = !userCore.getShowAppointmentsTabSetting(userSettings).value;
+  if (context) {
+    page.schema.properties.appointmentAttempt = { type: 'string' };
+    page.uiSchema.appointmentAttempt = { 'ui:widget': 'hidden' };
+    page.formData.appointmentAttempt = context.binding.id;
+    if (context.flags.createAppointment !== true) page.actions.shift();
+    for (const action of page.actions) action.id += ':' + context.binding.id;
+  }
+  page.hidden = (context && context.flags.listAppointments !== true) || !userCore.getShowAppointmentsTabSetting(userSettings).value;
   return page;
 }
 
 async function getAppointmentsPageWithRecords({
   manifest,
+  context: suppliedContext,
   jwtToken,
   tab = 'upcoming',
   searchWithFilters = {},
@@ -167,6 +180,7 @@ async function getAppointmentsPageWithRecords({
   platformName = '',
   userSettings,
 }: UnknownRecord = {}): Promise<UnknownRecord> {
+  const context = await appointmentContext(suppliedContext, 'listAppointments', manifest);
   let resolvedUserSettings = userSettings;
   if (!resolvedUserSettings || resolvedUserSettings?.showAppointmentsTab === undefined) {
     try {
@@ -188,6 +202,7 @@ async function getAppointmentsPageWithRecords({
   const entityTitle = singularizeAppointmentTitle(appointmentTitle);
 
   const page = getAppointmentsPageRender({
+    context,
     selectedTab: tab,
     searchWithFilters,
     appointmentTitle,
@@ -206,11 +221,15 @@ async function getAppointmentsPageWithRecords({
 
   const items = await listAppointments({
     serverUrl: manifest.serverUrl,
+    ...(context ? { context } : {}),
     jwtToken,
     range: tab,
     mineOnly: false,
     forceSync,
   });
+
+  // Settings or discovery can hide the tab while the list is in flight.
+  if (context) await appointmentContext(context, 'listAppointments', manifest);
 
   const canonicalAppointments = (items || []).map(toCanonicalAppointment);
 
@@ -251,12 +270,16 @@ async function getAppointmentsPageWithRecords({
 
     const actions = [
       { id: 'appointmentEdit', title: 'Edit', icon: 'edit' },
-      ...(showConfirm ? [{ id: 'appointmentConfirm', title: 'Confirm', icon: 'check' }] : []),
+      ...(!context && showConfirm ? [{ id: 'appointmentConfirm', title: 'Confirm', icon: 'check' }] : []),
       { id: 'appointmentOpenAppointment', title: `Open ${entityTitle} Info`, icon: 'externalLink' },
       { id: 'appointmentOpenContact', title: 'Open Contact Info', icon: 'view' },
       { id: 'appointmentRefresh', title: 'Refresh', icon: 'refresh' },
       { id: 'appointmentCancel', title: 'Cancel', icon: 'delete', color: 'danger.b03' },
-    ];
+    ].filter(({ id }) => !context || (
+      (id !== 'appointmentEdit' || context.flags.updateAppointment === true)
+      && (id !== 'appointmentRefresh' || context.flags.refreshAppointment === true)
+      && (id !== 'appointmentCancel' || context.flags.cancelAppointment === true)
+    ));
 
     return {
       const: String(appointmentId),
@@ -267,6 +290,7 @@ async function getAppointmentsPageWithRecords({
       meta: time,
       actions,
       additionalInfo: {
+        ...(context ? { appointmentAttempt: context.binding.id } : {}),
         thirdPartyAppointmentId: String(appointmentId),
         attendees: appointment.attendees ?? [],
       },
@@ -281,7 +305,7 @@ async function getAppointmentsPageWithRecords({
         description: 'Try changing filters or use Refresh.',
         // Keep list-level refresh as a fallback action in empty state.
         actions: [{ id: 'appointmentsRefreshButton', title: 'Refresh', icon: 'refresh' }],
-        additionalInfo: {},
+        additionalInfo: context ? { appointmentAttempt: context.binding.id } : {},
       },
     ];
   }
@@ -291,7 +315,22 @@ async function getAppointmentsPageWithRecords({
 
 export { getAppointmentsPageRender, getAppointmentsPageWithRecords };
 
+export async function registerBullhornAppointments(binding: ContactSession, manifest: UnknownRecord, userSettings: UnknownRecord) {
+  const config = manifest?.platforms?.bullhorn?.page?.appointment;
+  if (!config?.supported) return;
+  const flags = await appointmentFlags();
+  if (!await contactSessionCurrent(binding)) return;
+  const page = getAppointmentsPageRender({
+    context: { binding, flags }, manifest, platformName: 'bullhorn', userSettings,
+    appointmentTitle: config.title ?? 'Appointments',
+  });
+  document.querySelector<HTMLIFrameElement>('#rc-widget-adapter-frame')?.contentWindow?.postMessage({
+    type: 'rc-adapter-register-customized-page', page,
+  }, '*');
+}
+
 const appointmentsPage = {
+  registerBullhornAppointments,
   getAppointmentsPageRender,
   getAppointmentsPageWithRecords,
 };

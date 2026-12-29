@@ -1,3 +1,4 @@
+import { appointmentEvent } from '../../../service/bullhornAppointments';
 import appointmentsPage from '../../../components/appointmentsPage/appointmentsPage';
 import { updateAppointmentStatus } from '../../../service/appointmentService';
 import { extractAppointmentsListContext } from '../../../lib/appointmentUtils';
@@ -19,7 +20,7 @@ function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export async function onEvent({ data, manifest, listButtonItemId }: EventOptions): Promise<void> {
+async function handle({ data, manifest, listButtonItemId }: EventOptions): Promise<void> {
   window.postMessage({ type: 'rc-log-modal-loading-on' }, '*');
   try {
     const appointmentId = listButtonItemId ?? data?.body?.button?.additionalInfo?.thirdPartyAppointmentId ?? '';
@@ -66,6 +67,8 @@ export async function onEvent({ data, manifest, listButtonItemId }: EventOptions
     window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
   }
 }
+
+export const onEvent = appointmentEvent('unsupported', handle);
 
 export default {
   onEvent,

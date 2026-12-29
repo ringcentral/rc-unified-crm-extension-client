@@ -1,3 +1,4 @@
+import { appointmentContext, reportAppointmentFailure, type AppointmentContext } from '../service/bullhornAppointments';
 import { trackPage } from '../lib/analytics';
 import userCore from '../core/user';
 import calldownPage from '../components/calldownPage';
@@ -62,9 +63,11 @@ export async function onEvent({ data }: EventOptions): Promise<void> {
     }
     if (data.path === '/customizedTabs/appointmentsPage') {
       window.postMessage({ type: 'rc-log-modal-loading-on' }, '*');
+      let context: AppointmentContext;
       try {
-        const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as { rcUnifiedCrmExtJwt?: string };
-        if (rcUnifiedCrmExtJwt && crmAuthed) {
+        context = await appointmentContext(undefined, 'listAppointments', manifest);
+        const { rcUnifiedCrmExtJwt } = context ? {} : await chrome.storage.local.get('rcUnifiedCrmExtJwt') as { rcUnifiedCrmExtJwt?: string };
+        if ((context || rcUnifiedCrmExtJwt) && crmAuthed) {
           const { userSettings } = await chrome.storage.local.get('userSettings') as { userSettings: UnknownRecord };
           const platformInfo = await getPlatformInfo();
           const platformName = platformInfo?.platformName ?? '';
@@ -73,6 +76,7 @@ export async function onEvent({ data }: EventOptions): Promise<void> {
             return;
           }
           const refreshedAppointments = await appointmentsPage.getAppointmentsPageWithRecords({
+            ...(context ? { context } : {}),
             manifest,
             jwtToken: rcUnifiedCrmExtJwt,
             tab: 'upcoming',
@@ -85,7 +89,7 @@ export async function onEvent({ data }: EventOptions): Promise<void> {
             page: refreshedAppointments,
           }, '*');
         }
-      } catch (e) { void e; /* ignore */ }
+      } catch (e) { await reportAppointmentFailure(e, context); }
       finally {
         window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
       }

@@ -1,3 +1,4 @@
+import { appointmentEvent, type AppointmentContext } from '../../../service/bullhornAppointments';
 import appointmentCreatePage from '../../../components/appointmentsPage/appointmentCreatePage';
 import { extractAppointmentsListContext } from '../../../lib/appointmentUtils';
 
@@ -13,7 +14,7 @@ function getWidgetFrameWindow(): Window {
   return document.querySelector<HTMLIFrameElement>('#rc-widget-adapter-frame')!.contentWindow!;
 }
 
-export async function onEvent({ data, manifest, platformName }: EventOptions): Promise<void> {
+async function handle({ data, manifest, platformName }: EventOptions, context?: AppointmentContext): Promise<void> {
   const apptCfg = manifest?.platforms?.[platformName as string]?.page?.appointment ?? {};
   const appointmentTitle = apptCfg?.title ?? 'Appointments';
   const { tab, searchWithFilters } = extractAppointmentsListContext(data);
@@ -22,10 +23,11 @@ export async function onEvent({ data, manifest, platformName }: EventOptions): P
       returnTab: tab,
       returnSearch: String(searchWithFilters?.search ?? ''),
       returnFilter: String(searchWithFilters?.filter ?? 'All'),
-      emailMandatoryInAttendee: apptCfg?.emailMandatoryInAttendee,
+      ...(context ? { appointmentAttempt: context.binding.id } : {}),
+      emailMandatoryInAttendee: context ? false : apptCfg?.emailMandatoryInAttendee,
     },
     appointmentTitle,
-    statusConfig: apptCfg?.status,
+    statusConfig: context ? { isVisible: false } : apptCfg?.status,
     titleFieldConfig: apptCfg?.titleField,
   });
   getWidgetFrameWindow().postMessage({
@@ -37,6 +39,8 @@ export async function onEvent({ data, manifest, platformName }: EventOptions): P
     path: `/customized/${page.id}`,
   }, '*');
 }
+
+export const onEvent = appointmentEvent('createAppointment', handle);
 
 export default {
   onEvent,

@@ -1,3 +1,4 @@
+import { appointmentCredentials, appointmentEvent, type AppointmentContext } from '../../../service/bullhornAppointments';
 import { showNotification } from '../../../lib/util';
 import appointmentCreatePage from '../../../components/appointmentsPage/appointmentCreatePage';
 import appointmentsPage from '../../../components/appointmentsPage/appointmentsPage';
@@ -13,13 +14,13 @@ function getWidgetFrameWindow(): Window {
   return document.querySelector<HTMLIFrameElement>('#rc-widget-adapter-frame')!.contentWindow!;
 }
 
-export async function onEvent({ data, manifest }: EventOptions): Promise<void> {
+async function handle({ data, manifest }: EventOptions, context?: AppointmentContext): Promise<void> {
   window.postMessage({ type: 'rc-log-modal-loading-on' }, '*');
   try {
-    const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as { rcUnifiedCrmExtJwt?: string };
+    const credentials = await appointmentCredentials(context);
     const created = await appointmentCreatePage.submitAppointmentCreate({
       manifest,
-      jwtToken: rcUnifiedCrmExtJwt,
+      ...credentials,
       formData: data.body.button.formData,
     }) as UnknownRecord | null;
     if (!created?.successful) {
@@ -34,7 +35,7 @@ export async function onEvent({ data, manifest }: EventOptions): Promise<void> {
     const returnFilter = data?.body?.button?.formData?.returnFilter ?? 'All';
     const updatedList = await appointmentsPage.getAppointmentsPageWithRecords({
       manifest,
-      jwtToken: rcUnifiedCrmExtJwt,
+      ...credentials,
       tab: returnTab,
       searchWithFilters: { search: returnSearch, filter: returnFilter },
       forceSync: true,
@@ -51,6 +52,8 @@ export async function onEvent({ data, manifest }: EventOptions): Promise<void> {
     window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
   }
 }
+
+export const onEvent = appointmentEvent('createAppointment', handle);
 
 export default {
   onEvent,

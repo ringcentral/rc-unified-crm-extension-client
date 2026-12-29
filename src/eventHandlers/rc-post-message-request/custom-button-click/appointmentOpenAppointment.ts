@@ -1,3 +1,5 @@
+import { contactSessionCurrent } from '../../../service/bullhornAuth';
+import { appointmentEvent, type AppointmentContext } from '../../../service/bullhornAppointments';
 import { showNotification } from '../../../lib/util';
 import axios from 'axios';
 import { renderUrlTemplate } from '../../../lib/urlTemplate';
@@ -11,7 +13,7 @@ type EventOptions = {
   listButtonItemId?: unknown;
 };
 
-export async function onEvent({ data, manifest, platformName, listButtonItemId }: EventOptions): Promise<void> {
+async function handle({ data, manifest, platformName, listButtonItemId }: EventOptions, context?: AppointmentContext): Promise<void> {
   const btn = data.body.button || {};
   const thirdPartyAppointmentId =
     listButtonItemId ||
@@ -28,9 +30,9 @@ export async function onEvent({ data, manifest, platformName, listButtonItemId }
     const values: UnknownRecord = {};
 
     if (tpl.includes('{hostname}')) {
-      const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as { rcUnifiedCrmExtJwt?: string };
+      const { rcUnifiedCrmExtJwt } = context ? {} : await chrome.storage.local.get('rcUnifiedCrmExtJwt') as { rcUnifiedCrmExtJwt?: string };
       const platformInfo = await chrome.storage.local.get('platform-info') as UnknownRecord;
-      if (platformInfo?.['platform-info']?.hostname === 'temp' && rcUnifiedCrmExtJwt) {
+      if (platformInfo?.['platform-info']?.hostname === 'temp' && !context && rcUnifiedCrmExtJwt) {
         const hostnameRes = await axios.get(`${manifest.serverUrl}/hostname`, {
           headers: {
             Authorization: `Bearer ${rcUnifiedCrmExtJwt}`,
@@ -55,6 +57,7 @@ export async function onEvent({ data, manifest, platformName, listButtonItemId }
     }
     const { userSettings } = await chrome.storage.local.get({ userSettings: {} }) as { userSettings?: UnknownRecord };
 
+    if (context && !await contactSessionCurrent(context.binding)) return;
     window.open(String(renderUrlTemplate({ template: tpl, values, userSettings }).url), '_blank');
     return;
   }
@@ -67,6 +70,8 @@ export async function onEvent({ data, manifest, platformName, listButtonItemId }
   }
   showNotification({ level: 'warning', message: 'No appointment link available.', ttl: 3000 });
 }
+
+export const onEvent = appointmentEvent('listAppointments', handle);
 
 export default {
   onEvent,

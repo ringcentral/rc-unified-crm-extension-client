@@ -1,3 +1,4 @@
+import { appointmentContext, AppointmentFailure, selectedContacts } from '../../service/bullhornAppointments';
 import { getPlatformInfo } from '../../service/platformService';
 import { createAppointment } from '../../service/appointmentService';
 
@@ -268,7 +269,7 @@ function getAppointmentCreatePageRender({
   const candidateNames = candidateContacts.map((c) => String(c.name || c.id));
 
   const selectedIds = uniqueIds(
-    Array.isArray(merged.participantContactIds) && merged.participantContactIds.length > 0
+    Array.isArray(merged.participantContactIds) && (merged.appointmentAttempt || merged.participantContactIds.length > 0)
       ? merged.participantContactIds
       : normalizeContactList(merged.participantContacts).map((c) => c.id),
   );
@@ -278,7 +279,7 @@ function getAppointmentCreatePageRender({
     ...(titleFieldVisible ? ['title'] : []),
     'dateTime',
     'endDateTime',
-    'participantContactIds',
+    ...(merged.appointmentAttempt ? [] : ['participantContactIds']),
     ...(statusVisible ? ['status'] : []),
   ];
 
@@ -293,6 +294,7 @@ function getAppointmentCreatePageRender({
     endDateTime: { type: 'string', format: 'date-time', title: 'End Date and Time', minimum: merged.dateTime || nowMin },
     durationLabel: { type: 'string', title: '', description: 'Duration' },
     duration: { type: 'string', title: '', format: 'duration' },
+    ...(merged.appointmentAttempt ? { appointmentAttempt: { type: 'string' } } : {}),
     returnTab: { type: 'string', title: '' },
     returnSearch: { type: 'string', title: '' },
     returnFilter: { type: 'string', title: '' },
@@ -302,7 +304,7 @@ function getAppointmentCreatePageRender({
     participantContactIds: {
       type: 'array',
       title: '',
-      minItems: 1,
+      minItems: merged.appointmentAttempt ? 0 : 1,
       items: {
         type: 'string',
       },
@@ -340,6 +342,7 @@ function getAppointmentCreatePageRender({
     'summary',
     'participantsLabel',
     'participantContactIds',
+    ...(merged.appointmentAttempt ? ['appointmentAttempt'] : []),
     'returnTab',
     'returnSearch',
     'returnFilter',
@@ -401,6 +404,7 @@ function getAppointmentCreatePageRender({
           status: { 'ui:widget': 'select', 'ui:options': { label: false } },
         }
         : {}),
+      ...(merged.appointmentAttempt ? { appointmentAttempt: { 'ui:widget': 'hidden' } } : {}),
       returnTab: { 'ui:widget': 'hidden' },
       returnSearch: { 'ui:widget': 'hidden' },
       returnFilter: { 'ui:widget': 'hidden' },
@@ -441,7 +445,8 @@ function getAppointmentCreatePageRender({
   };
 }
 
-async function submitAppointmentCreate({ manifest, jwtToken, formData }: UnknownRecord): Promise<unknown> {
+async function submitAppointmentCreate({ manifest, jwtToken, formData, context: suppliedContext }: UnknownRecord): Promise<unknown> {
+  const context = await appointmentContext(suppliedContext, 'createAppointment', manifest);
   const startTimeUtc = toUtcIsoFromLocalDateTimeValue(formData?.dateTime);
   const durationMinutesTotal = durationMinutesFromIso(formData?.duration);
   const safeDurationMinutes = Number.isFinite(durationMinutesTotal) ? durationMinutesTotal : 60;
@@ -472,8 +477,14 @@ async function submitAppointmentCreate({ manifest, jwtToken, formData }: Unknown
   payload.title = config.titleField?.isVisible === false
     ? singularizeAppointmentTitle(config.title)
     : title || singularizeAppointmentTitle(config.title);
+  if (context) {
+    if (!startTimeUtc || !(durationMinutesTotal > 0)) throw new AppointmentFailure({ message: 'Choose a valid start time and a positive duration.' });
+    payload.contacts = selectedContacts(formData);
+    delete payload.status;
+  }
   return await createAppointment({
     serverUrl: manifest.serverUrl,
+    ...(context ? { context } : {}),
     jwtToken,
     payload,
   });

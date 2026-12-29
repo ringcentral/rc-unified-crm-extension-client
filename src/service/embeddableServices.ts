@@ -1,3 +1,4 @@
+import { appointmentFlags } from './bullhornAppointments';
 import userCoreBase from '../core/user';
 import { uifOrigin } from './bullhornAuth';
 import authCore from '../core/auth';
@@ -67,7 +68,7 @@ async function getServiceManifest() {
     const customSettings = platform.settings;
     const apptCfg = manifest?.platforms?.[platformInfo.platformName]?.page?.appointment ?? {};
     const appointmentTitle = apptCfg?.title ?? 'Appointments';
-    const appointmentsSupported = !!apptCfg.supported;
+    const appointmentsSupported = !!apptCfg.supported && (!uif || (await appointmentFlags()).listAppointments === true);
     getWidgetFrame().contentWindow.postMessage({
         type: 'rc-adapter-set-phone-number-format',
         formatType: userCore.getPhoneNumberDisplayFormatTypeSetting(userSettings).value, // 'national', 'international', 'e164', 'custom'

@@ -1,3 +1,4 @@
+import { appointmentFlags } from '../service/bullhornAppointments';
 import axios from 'axios';
 import i18n from '../i18n';
 import { syncLocaleToEmbeddableWhenReady } from '../lib/embeddableLocale';
@@ -197,7 +198,8 @@ async function refreshUserSettings({ binding, onSave, changedSettings, settingKe
     const platformInfo = await getPlatformInfo();
     const platformName = platformInfo?.platformName ?? '';
     const origin = binding?.origin || uifOrigin(platformName, manifest?.platforms?.[platformName]);
-    const appointmentsSupported = !!manifest?.platforms?.[platformName]?.page?.appointment?.supported;
+    const appointmentsSupported = !!manifest?.platforms?.[platformName]?.page?.appointment?.supported
+        && (!origin || (await appointmentFlags()).listAppointments === true);
     const session = binding ?? (origin ? await captureContactSession(origin) : null);
     let userSettings;
     const preferenceRead = session ? crypto.randomUUID() : undefined;

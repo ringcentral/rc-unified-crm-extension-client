@@ -1,3 +1,4 @@
+import { appointmentContext, AppointmentFailure, selectedContacts } from '../../service/bullhornAppointments';
 import { getPlatformInfo } from '../../service/platformService';
 import { updateAppointment, updateAppointmentStatus } from '../../service/appointmentService';
 import { formatAttendeeNames, normalizeAttendees } from '../../lib/appointmentUtils';
@@ -326,6 +327,7 @@ function getAppointmentEditPageRender({
 
   const entityTitle = singularizeAppointmentTitle(appointmentTitle);
   const defaults: UnknownRecord = {
+    ...(source.appointmentAttempt ? { appointmentAttempt: source.appointmentAttempt } : {}),
     thirdPartyAppointmentId: String(id),
     originalStatus: normalizeStatusKey(source?.status) || defaultStatus,
     returnTab: String(source?.returnTab ?? 'upcoming'),
@@ -373,11 +375,17 @@ function getAppointmentEditPageRender({
   const candidateNames = candidateContacts.map((c) => String(c.name || c.id));
 
   merged.participantContactIds = uniqueIds(
-    Array.isArray(merged.participantContactIds) && merged.participantContactIds.length > 0
+    Array.isArray(merged.participantContactIds) && (merged.appointmentAttempt || merged.participantContactIds.length > 0)
       ? merged.participantContactIds
       : normalizeContactList(merged.participantContacts).map((c) => c.id),
   );
 
+  if (merged.appointmentAttempt && !initialFormData) {
+    merged.originalAppointment = JSON.stringify({
+      title: merged.title, summary: merged.summary, dateTime: merged.dateTime,
+      duration: merged.duration, ids: merged.participantContactIds,
+    });
+  }
   const nowMin = toLocalDateTimeMin(Date.now());
 
   return {
@@ -392,6 +400,7 @@ function getAppointmentEditPageRender({
         thirdPartyAppointmentId: { type: 'string', title: '' },
         originalStatus: { type: 'string', title: '' },
         // Used to return to the same list view after update (no local cache).
+        ...(merged.appointmentAttempt ? { appointmentAttempt: { type: 'string' }, originalAppointment: { type: 'string' } } : {}),
         returnTab: { type: 'string', title: '' },
         returnSearch: { type: 'string', title: '' },
         returnFilter: { type: 'string', title: '' },
@@ -443,6 +452,7 @@ function getAppointmentEditPageRender({
       },
       thirdPartyAppointmentId: { 'ui:widget': 'hidden' },
       originalStatus: { 'ui:widget': 'hidden' },
+      ...(merged.appointmentAttempt ? { appointmentAttempt: { 'ui:widget': 'hidden' }, originalAppointment: { 'ui:widget': 'hidden' } } : {}),
       returnTab: { 'ui:widget': 'hidden' },
       returnSearch: { 'ui:widget': 'hidden' },
       returnFilter: { 'ui:widget': 'hidden' },
@@ -495,6 +505,7 @@ function getAppointmentEditPageRender({
       'ui:order': [
         'thirdPartyAppointmentId',
         'originalStatus',
+        ...(merged.appointmentAttempt ? ['appointmentAttempt', 'originalAppointment'] : []),
         'returnTab',
         'returnSearch',
         'returnFilter',
@@ -537,15 +548,34 @@ function getAppointmentEditPageRender({
   };
 }
 
-async function saveAppointmentEdits({ manifest, jwtToken, formData }: UnknownRecord): Promise<unknown | null> {
+async function saveAppointmentEdits({ manifest, jwtToken, formData, context: suppliedContext }: UnknownRecord): Promise<unknown | null> {
   const appointmentId = formData?.thirdPartyAppointmentId;
   if (!appointmentId) return null;
 
   const { platformName } = await getPlatformInfo() || {};
   const config = manifest?.platforms?.[platformName]?.page?.appointment ?? {};
+  const context = await appointmentContext(suppliedContext, 'updateAppointment', manifest);
   const startTimeUtc = toUtcIsoFromLocalDateTimeValue(formData?.dateTime);
   const durationMinutesTotal = durationMinutesFromIso(formData?.duration);
   const safeDurationMinutes = Number.isFinite(durationMinutesTotal) ? durationMinutesTotal : 60;
+
+  if (context) {
+    const original = JSON.parse(formData.originalAppointment ?? '{}');
+    const patch: UnknownRecord = {};
+    if (formData.summary !== undefined && formData.summary !== original.summary) patch.summary = formData.summary;
+    if (formData.title !== undefined && formData.title !== original.title) patch.title = formData.title.trim();
+    if (formData.dateTime !== original.dateTime || formData.duration !== original.duration) {
+      if (!startTimeUtc || !(durationMinutesTotal > 0)) throw new AppointmentFailure({ message: 'Choose a valid start time and a positive duration.' });
+      Object.assign(patch, { startTimeUtc, durationMinutes: durationMinutesTotal });
+    }
+    const contacts = selectedContacts(formData);
+    if (contacts && (contacts.length || original.ids?.length)
+      && (contacts.length !== original.ids?.length || contacts.some(c => !original.ids?.includes(c.id)))) {
+      patch.contacts = contacts;
+    }
+    if (!Object.keys(patch).length) throw new AppointmentFailure({ message: 'No appointment changes to save.' });
+    return updateAppointment({ context, serverUrl: manifest.serverUrl, appointmentId, patch });
+  }
 
   const resolvedFromIds = resolveParticipantsForSubmit(formData);
   const resolvedContacts =

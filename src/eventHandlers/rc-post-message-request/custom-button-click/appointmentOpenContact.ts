@@ -1,3 +1,5 @@
+import { contactSessionCurrent } from '../../../service/bullhornAuth';
+import { appointmentCredentials, appointmentEvent, type AppointmentContext } from '../../../service/bullhornAppointments';
 import contactCore from '../../../core/contact';
 import axios from 'axios';
 import { normalizeAttendees } from '../../../lib/appointmentUtils';
@@ -14,7 +16,7 @@ type EventOptions = {
   listButtonItemId?: unknown;
 };
 
-export async function onEvent({ data, manifest, platformName, listButtonItemId }: EventOptions): Promise<void> {
+async function handle({ data, manifest, platformName, listButtonItemId }: EventOptions, context?: AppointmentContext): Promise<void> {
   window.postMessage({ type: 'rc-log-modal-loading-on' }, '*');
   try {
     const btn = data.body.button || {};
@@ -35,11 +37,11 @@ export async function onEvent({ data, manifest, platformName, listButtonItemId }
 
     // If the list row didn't include attendees, fetch from API (no local cache).
     if (attendees.length === 0 && rowId) {
-      const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as { rcUnifiedCrmExtJwt?: string };
+      const credentials = await appointmentCredentials(context);
       const { tab } = extractAppointmentsListContext(data);
       const items = await listAppointments({
         serverUrl: manifest.serverUrl,
-        jwtToken: rcUnifiedCrmExtJwt,
+        ...credentials,
         range: tab,
         mineOnly: false,
         forceSync: false,
@@ -60,9 +62,9 @@ export async function onEvent({ data, manifest, platformName, listButtonItemId }
 
     // Prefer opening attendee contacts when provided by listAppointments.
     if (attendees.length > 0) {
-      const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as { rcUnifiedCrmExtJwt?: string };
+      const { rcUnifiedCrmExtJwt } = context ? {} : await chrome.storage.local.get('rcUnifiedCrmExtJwt') as { rcUnifiedCrmExtJwt?: string };
       const platformInfo = await chrome.storage.local.get('platform-info') as UnknownRecord;
-      if (platformInfo?.['platform-info']?.hostname === 'temp' && rcUnifiedCrmExtJwt) {
+      if (platformInfo?.['platform-info']?.hostname === 'temp' && !context && rcUnifiedCrmExtJwt) {
         const hostnameRes = await axios.get(`${manifest.serverUrl}/hostname`, {
           headers: {
             Authorization: `Bearer ${rcUnifiedCrmExtJwt}`,
@@ -75,6 +77,7 @@ export async function onEvent({ data, manifest, platformName, listButtonItemId }
       const targetUrlTemplate = manifest?.platforms?.[platformName as string]?.contactPageUrl ?? '';
       const { userSettings } = await chrome.storage.local.get({ userSettings: {} }) as { userSettings?: UnknownRecord };
 
+      if (context && !await contactSessionCurrent(context.binding)) return;
       if (targetUrlTemplate) {
         for (const a of attendees) {
           const resolvedType = a.type || contactType;
@@ -118,6 +121,8 @@ export async function onEvent({ data, manifest, platformName, listButtonItemId }
     window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
   }
 }
+
+export const onEvent = appointmentEvent('listAppointments', handle);
 
 export default {
   onEvent,

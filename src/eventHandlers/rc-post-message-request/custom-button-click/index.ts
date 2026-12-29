@@ -136,7 +136,7 @@ async function onEvent({ data, manifest, platformInfo, platformName, platform }:
     if (data.body.button.type === 'customizedTabAction') {
         // Only handle our Appointments tab actions here.
         if (data.body.button.tabId === 'appointmentsPage') {
-            switch (data.body.button.id) {
+            switch (data.body.button.id.split(':')[0]) {
                 case 'appointmentsHeaderNew':
                     await (appointmentCreateHandler as UnknownRecord).onEvent({ data, manifest, platformInfo, platformName, platform });
                     break;

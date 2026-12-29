@@ -1,3 +1,4 @@
+import { appointmentCredentials, appointmentEvent, type AppointmentContext, reportAppointmentFailure } from '../../../../service/bullhornAppointments';
 import { createDebounceHandler, responseMessage } from '../../../../lib/util';
 import appointmentsPage from '../../../../components/appointmentsPage/appointmentsPage';
 import userCore from '../../../../core/user';
@@ -10,7 +11,7 @@ function getWidgetFrameWindow(): Window {
   return document.querySelector<HTMLIFrameElement>('#rc-widget-adapter-frame')!.contentWindow!;
 }
 
-async function onEvent({ data, manifest }: UnknownRecord) {
+async function handle({ data, manifest }: UnknownRecord, context?: AppointmentContext) {
   const keys = Array.isArray(data?.body?.keys) ? data.body.keys : [];
   const hasTabKey = keys.some(k => k === 'tab');
   const hasSearchWithFiltersKey = keys.some(k => k === 'searchWithFilters');
@@ -48,23 +49,27 @@ async function onEvent({ data, manifest }: UnknownRecord) {
     // Acknowledge immediately; the UI update is handled asynchronously by debounce.
     responseMessage(data.requestId, { data: 'ok' });
     debounceAppointmentsSearch(data.requestId, async () => {
-      const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt');
-      const updated = await appointmentsPage.getAppointmentsPageWithRecords({
-        manifest,
-        jwtToken: rcUnifiedCrmExtJwt,
-        tab,
-        searchWithFilters,
-        forceSync: false,
-        userSettings,
-      });
-      getWidgetFrameWindow().postMessage({
-        type: 'rc-adapter-register-customized-page',
-        page: updated,
-      }, '*');
+      try {
+        const credentials = await appointmentCredentials(context);
+        const updated = await appointmentsPage.getAppointmentsPageWithRecords({
+          manifest,
+          ...credentials,
+          tab,
+          searchWithFilters,
+          forceSync: false,
+          userSettings,
+        });
+        getWidgetFrameWindow().postMessage({
+          type: 'rc-adapter-register-customized-page',
+          page: updated,
+        }, '*');
 
-      await chrome.storage.local.set({
-        appointmentsLastState: { tab, search: currentSearch, filter: currentFilter },
-      });
+        await chrome.storage.local.set({
+          appointmentsLastState: { tab, search: currentSearch, filter: currentFilter },
+        });
+      } catch (error) {
+        await reportAppointmentFailure(error, context);
+      }
     });
     return;
   }
@@ -81,10 +86,10 @@ async function onEvent({ data, manifest }: UnknownRecord) {
       appointmentsLastState: { tab, search: currentSearch, filter: currentFilter },
     });
 
-    const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt');
+    const credentials = await appointmentCredentials(context);
     const updated = await appointmentsPage.getAppointmentsPageWithRecords({
       manifest,
-      jwtToken: rcUnifiedCrmExtJwt,
+      ...credentials,
       tab,
       searchWithFilters,
       forceSync: false,
@@ -100,6 +105,7 @@ async function onEvent({ data, manifest }: UnknownRecord) {
     }, '*');
     responseMessage(data.requestId, { data: 'ok' });
   } catch (e) {
+    await reportAppointmentFailure(e, context);
     responseMessage(data.requestId, { error: e?.message ?? String(e) });
   } finally {
     if (shouldShowSpinner) {
@@ -108,7 +114,8 @@ async function onEvent({ data, manifest }: UnknownRecord) {
   }
 }
 
-export { onEvent };
+export const onEvent = appointmentEvent('listAppointments', handle);
+
 export default {
   onEvent,
 };

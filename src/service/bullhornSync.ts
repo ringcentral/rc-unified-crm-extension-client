@@ -1,3 +1,5 @@
+import { refreshBullhornInterfaces } from './implementedInterfacesService';
+import { registerBullhornAppointments } from '../components/appointmentsPage/appointmentsPage';
 import { getManifest } from './manifestService';
 import { showNotification } from '../lib/util';
 import adminCore from '../core/admin';
@@ -23,12 +25,26 @@ export async function syncBullhorn(origin: string, connected: boolean, attempt?:
     }
     const binding = await captureContactSession(origin);
     if (!binding.id || (attempt && attempt !== binding.id)) return;
+    const manifest = await getManifest() as Record<string, any>;
+    if (manifest?.platforms?.bullhorn?.page?.appointment?.supported) {
+      await refreshBullhornInterfaces(binding);
+    }
     try {
       await adminCore.refreshAdminSettings(binding);
     } catch {
       // A denied policy read does not deny personal settings.
     }
-    const userSettings = await userCore.refreshUserSettings({ binding });
+    let userSettings;
+    try {
+      userSettings = await userCore.refreshUserSettings({ binding });
+    } finally {
+      try {
+        const settings = userSettings ?? (await chrome.storage.local.get('userSettings')).userSettings;
+        await registerBullhornAppointments(binding, manifest, settings);
+      } catch {
+        // Optional tab registration must not interrupt logging setup.
+      }
+    }
     if (userSettings?.serverSideLogging?.enable) {
       const platform = (await getManifest() as Record<string, any>)?.platforms?.bullhorn;
       if (platform?.serverSideLogging) await userCore.updateSSCLToken({ binding, platform }).catch(() => {

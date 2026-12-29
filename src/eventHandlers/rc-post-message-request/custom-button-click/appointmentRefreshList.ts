@@ -1,3 +1,4 @@
+import { appointmentCredentials, appointmentEvent, type AppointmentContext } from '../../../service/bullhornAppointments';
 import appointmentsPage from '../../../components/appointmentsPage/appointmentsPage';
 import { extractAppointmentsListContext } from '../../../lib/appointmentUtils';
 
@@ -12,14 +13,14 @@ function getWidgetFrameWindow(): Window {
   return document.querySelector<HTMLIFrameElement>('#rc-widget-adapter-frame')!.contentWindow!;
 }
 
-export async function onEvent({ data, manifest }: EventOptions): Promise<void> {
+async function handle({ data, manifest }: EventOptions, context?: AppointmentContext): Promise<void> {
   window.postMessage({ type: 'rc-log-modal-loading-on' }, '*');
   try {
-    const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as { rcUnifiedCrmExtJwt?: string };
+    const credentials = await appointmentCredentials(context);
     const { tab, searchWithFilters } = extractAppointmentsListContext(data);
     const updated = await appointmentsPage.getAppointmentsPageWithRecords({
       manifest,
-      jwtToken: rcUnifiedCrmExtJwt,
+      ...credentials,
       tab,
       searchWithFilters,
       forceSync: true,
@@ -32,6 +33,8 @@ export async function onEvent({ data, manifest }: EventOptions): Promise<void> {
     window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
   }
 }
+
+export const onEvent = appointmentEvent('listAppointments', handle);
 
 export default {
   onEvent,

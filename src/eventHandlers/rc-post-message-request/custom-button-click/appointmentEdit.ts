@@ -1,3 +1,4 @@
+import { appointmentCredentials, appointmentEvent, type AppointmentContext } from '../../../service/bullhornAppointments';
 import appointmentEditPage from '../../../components/appointmentsPage/appointmentEditPage';
 import { listAppointments } from '../../../service/appointmentService';
 import { extractAppointmentsListContext, normalizeAppointmentId, toCanonicalAppointment } from '../../../lib/appointmentUtils';
@@ -15,15 +16,15 @@ function getWidgetFrameWindow(): Window {
   return document.querySelector<HTMLIFrameElement>('#rc-widget-adapter-frame')!.contentWindow!;
 }
 
-export async function onEvent({ data, manifest, platformName, listButtonItemId }: EventOptions): Promise<void> {
+async function handle({ data, manifest, platformName, listButtonItemId }: EventOptions, context?: AppointmentContext): Promise<void> {
   window.postMessage({ type: 'rc-log-modal-loading-on' }, '*');
   try {
-    const { rcUnifiedCrmExtJwt } = await chrome.storage.local.get('rcUnifiedCrmExtJwt') as { rcUnifiedCrmExtJwt?: string };
+    const credentials = await appointmentCredentials(context);
     const { tab, searchWithFilters } = extractAppointmentsListContext(data);
 
     const items = await listAppointments({
       serverUrl: manifest.serverUrl,
-      jwtToken: rcUnifiedCrmExtJwt,
+      ...credentials,
       range: tab,
       mineOnly: false,
       forceSync: false,
@@ -41,11 +42,12 @@ export async function onEvent({ data, manifest, platformName, listButtonItemId }
         returnTab: tab,
         returnSearch: String(searchWithFilters?.search ?? ''),
         returnFilter: String(searchWithFilters?.filter ?? 'All'),
-        emailMandatoryInAttendee: apptCfg?.emailMandatoryInAttendee,
+        ...(context ? { appointmentAttempt: context.binding.id } : {}),
+        emailMandatoryInAttendee: context ? false : apptCfg?.emailMandatoryInAttendee,
       },
       appointmentTitle,
       titleFieldConfig: apptCfg?.titleField,
-      statusConfig: apptCfg?.status,
+      statusConfig: context ? { isVisible: false } : apptCfg?.status,
     });
     getWidgetFrameWindow().postMessage({
       type: 'rc-adapter-register-customized-page',
@@ -59,6 +61,8 @@ export async function onEvent({ data, manifest, platformName, listButtonItemId }
     window.postMessage({ type: 'rc-log-modal-loading-off' }, '*');
   }
 }
+
+export const onEvent = appointmentEvent('updateAppointment', handle);
 
 export default {
   onEvent,

@@ -1,3 +1,4 @@
+import { appointmentContext, uifAppointment, type AppointmentContext } from './bullhornAppointments';
 import axios from 'axios';
 
 type AppointmentRecord = Record<string, unknown>;
@@ -16,6 +17,7 @@ type AppointmentListResponse =
   | undefined;
 
 interface AppointmentRequestBase {
+  context?: AppointmentContext;
   serverUrl: string;
   jwtToken?: string;
 }
@@ -86,12 +88,15 @@ function appointmentMutationFields(record: AppointmentRecord, includeStatus = fa
 }
 
 export async function listAppointments({
+  context,
   serverUrl,
   jwtToken,
   range = 'upcoming',
   mineOnly = true,
   forceSync = false,
 }: ListAppointmentsOptions): Promise<AppointmentRecord[]> {
+  const uif = await appointmentContext(context);
+  if (uif) return (await uifAppointment(uif, 'listAppointments')).appointments;
   try {
     const { data } = await axios.get(`${serverUrl}/appointments`, {
       ...getJwtAuthorizationConfig(jwtToken),
@@ -108,6 +113,7 @@ export async function listAppointments({
 }
 
 export async function updateAppointmentStatus({
+  context,
   serverUrl,
   jwtToken,
   appointmentId,
@@ -116,6 +122,9 @@ export async function updateAppointmentStatus({
   // Expect backend to accept either /confirm|/cancel or a generic status endpoint.
   // We try the canonical paths first; if they don't exist yet, fallback to a generic post.
   const normalized = String(status || '').toLowerCase();
+  const uif = await appointmentContext(context,
+    ['canceled', 'cancelled'].includes(normalized) ? 'cancelAppointment' : 'unsupported');
+  if (uif) return uifAppointment(uif, 'cancelAppointment', appointmentId);
   try {
     if (normalized === 'confirmed') {
       const { data } = await axios.post(`${serverUrl}/appointments/${appointmentId}/confirm`, null, getJwtAuthorizationConfig(jwtToken));
@@ -137,11 +146,14 @@ export async function updateAppointmentStatus({
 }
 
 export async function updateAppointment({
+  context,
   serverUrl,
   jwtToken,
   appointmentId,
   patch,
 }: UpdateAppointmentOptions): Promise<unknown | null> {
+  const uif = await appointmentContext(context, 'updateAppointment');
+  if (uif) return uifAppointment(uif, 'updateAppointment', appointmentId, { patch: appointmentMutationFields(patch) });
   try {
     const { data } = await axios.patch(`${serverUrl}/appointments/${appointmentId}`, { patch: appointmentMutationFields(patch) }, getJwtAuthorizationConfig(jwtToken));
     return data;
@@ -151,10 +163,13 @@ export async function updateAppointment({
 }
 
 export async function refreshAppointment({
+  context,
   serverUrl,
   jwtToken,
   appointmentId,
 }: AppointmentIdOptions): Promise<unknown | null> {
+  const uif = await appointmentContext(context, 'refreshAppointment');
+  if (uif) return uifAppointment(uif, 'refreshAppointment', appointmentId);
   try {
     const { data } = await axios.get(`${serverUrl}/appointments/${appointmentId}/refresh`, getJwtAuthorizationConfig(jwtToken));
     return data;
@@ -164,10 +179,13 @@ export async function refreshAppointment({
 }
 
 export async function createAppointment({
+  context,
   serverUrl,
   jwtToken,
   payload,
 }: CreateAppointmentOptions): Promise<unknown | null> {
+  const uif = await appointmentContext(context, 'createAppointment');
+  if (uif) return uifAppointment(uif, 'createAppointment', undefined, { payload: appointmentMutationFields(payload) });
   try {
     const { data } = await axios.post(`${serverUrl}/appointments`, { payload: appointmentMutationFields(payload, true) }, getJwtAuthorizationConfig(jwtToken));
     return data;
