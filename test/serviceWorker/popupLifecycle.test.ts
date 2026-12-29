@@ -88,6 +88,23 @@ describe('service worker popup lifecycle', () => {
     });
   });
 
+  it.each([
+    ['on by default', undefined, '1'],
+    ['on when the admin allows it', { voicemailDropLocal: { value: true, customizable: false } }, '1'],
+    ['off when the admin turned it off', { voicemailDropLocal: { value: false, customizable: false } }, null],
+  ])('opens the widget with local voicemail drop %s', async (_name, userSettings, expected) => {
+    seedStorage(userSettings ? { userSettings } : {});
+    const { onMessage } = await loadServiceWorkerListeners();
+
+    onMessage({ type: 'openPopupWindow' }, {}, vi.fn());
+
+    await vi.waitFor(() => expect(chrome.windows.create).toHaveBeenCalled());
+    const { url } = vi.mocked(chrome.windows.create).mock.calls[0][0] as { url: string };
+    const params = new URLSearchParams(url.split('?')[1]);
+    expect(params.get('enableVoicemailDrop')).toBe(expected);
+    expect(params.get('enableSideWidget')).toBe('1');
+  });
+
   it('opens maximized popup windows without persisted geometry', async () => {
     seedStorage({
       extensionWindowStatus: {
